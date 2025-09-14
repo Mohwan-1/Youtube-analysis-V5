@@ -1,0 +1,2469 @@
+import sys
+import json
+import os
+from datetime import datetime, timedelta
+from typing import List, Dict, Optional
+import asyncio
+import aiohttp
+from PySide6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QLabel, QLineEdit, QPushButton, QComboBox, QSlider, QCheckBox,
+    QTableWidget, QTableWidgetItem, QSpinBox, QDoubleSpinBox,
+    QProgressBar, QTextEdit, QSplitter, QGroupBox, QMessageBox,
+    QFileDialog, QHeaderView, QTabWidget, QToolTip, QDialog, 
+    QListWidget, QListWidgetItem, QScrollArea, QTextBrowser, QPlainTextEdit
+)
+from PySide6.QtCore import Qt, QThread, QTimer, Signal, QSettings, QUrl, QTimer
+from PySide6.QtGui import QIcon, QPixmap, QFont, QDesktopServices, QColor, QCursor
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
+import pandas as pd
+from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
+import isodate
+import requests
+import base64
+from cryptography.fernet import Fernet
+import hashlib
+
+class ThumbnailTooltip(QLabel):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowFlags(Qt.ToolTip)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setStyleSheet("""
+            QLabel {
+                background-color: rgba(50, 50, 50, 240);
+                border: 2px solid #666;
+                border-radius: 8px;
+                padding: 5px;
+            }
+        """)
+        self.network_manager = QNetworkAccessManager()
+        self.network_manager.finished.connect(self.on_image_loaded)
+        
+    def show_thumbnail(self, thumbnail_url, position):
+        if thumbnail_url:
+            self.move(position)
+            self.setText("썸네일 로딩 중...")
+            self.resize(400, 300)
+            self.show()
+            
+            request = QNetworkRequest(QUrl(thumbnail_url))
+            self.network_manager.get(request)
+        
+    def on_image_loaded(self, reply: QNetworkReply):
+        if reply.error() == QNetworkReply.NoError:
+            image_data = reply.readAll()
+            pixmap = QPixmap()
+            if pixmap.loadFromData(image_data):
+                scaled_pixmap = pixmap.scaled(400, 300, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                self.setPixmap(scaled_pixmap)
+                self.resize(scaled_pixmap.size())
+        else:
+            self.setText("썸네일 로드 실패")
+        reply.deleteLater()
+
+class APIKeyManager:
+    """API 키와 채널 ID 목록 암호화/복호화 관리 클래스 (윈도우 레지스트리 기반)"""
+    
+    REG_KEY_PATH = r"HKEY_CURRENT_USER\Software\YouTubeHotFinder"
+    REG_VALUE_NAME = "config_data"
+    
+    @staticmethod
+    def _get_registry_handle():
+        """레지스트리 핸들 생성"""
+        import winreg
+        try:
+            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\YouTubeHotFinder", 0, winreg.KEY_ALL_ACCESS)
+            return key
+        except WindowsError:
+            try:
+                key = winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\YouTubeHotFinder")
+                return key
+            except Exception:
+                return None
+    
+    @staticmethod
+    def _get_machine_key():
+        """머신 고유 키 생성"""
+        import platform
+        machine_info = f"{platform.node()}{platform.machine()}{platform.processor()}"
+        return hashlib.sha256(machine_info.encode()).digest()[:32]
+    
+    @staticmethod
+    def save_config(api_key: str, channel_ids: List[str] = None, my_channel_url: str = '',
+                   translate_api_key: str = '', gemini_api_key: str = '') -> bool:
+        """API 키들, 채널 ID 목록, 내 채널 URL을 암호화하여 레지스트리에 저장"""
+        import winreg
+        try:
+            config_data = {
+                'api_key': api_key,
+                'channel_ids': channel_ids or [],
+                'my_channel_url': my_channel_url,
+                'translate_api_key': translate_api_key,
+                'gemini_api_key': gemini_api_key
+            }
+            
+            machine_key = APIKeyManager._get_machine_key()
+            fernet_key = base64.urlsafe_b64encode(machine_key)
+            fernet = Fernet(fernet_key)
+            
+            json_data = json.dumps(config_data)
+            encrypted = fernet.encrypt(json_data.encode())
+            encrypted_b64 = base64.b64encode(encrypted).decode()
+            
+            key = APIKeyManager._get_registry_handle()
+            if key is None:
+                return False
+            
+            try:
+                winreg.SetValueEx(key, APIKeyManager.REG_VALUE_NAME, 0, winreg.REG_SZ, encrypted_b64)
+                return True
+            finally:
+                winreg.CloseKey(key)
+        except Exception:
+            return False
+    
+    @staticmethod
+    def load_config() -> Dict:
+        """레지스트리에서 API 키와 채널 ID 목록을 복호화하여 로드"""
+        import winreg
+        try:
+            key = APIKeyManager._get_registry_handle()
+            if key is None:
+                return {'api_key': '', 'channel_ids': [], 'my_channel_url': ''}
+            
+            try:
+                encrypted_b64, _ = winreg.QueryValueEx(key, APIKeyManager.REG_VALUE_NAME)
+                encrypted_data = base64.b64decode(encrypted_b64.encode())
+            except WindowsError:
+                return {'api_key': '', 'channel_ids': [], 'my_channel_url': '', 'translate_api_key': '', 'gemini_api_key': ''}
+            finally:
+                winreg.CloseKey(key)
+            
+            machine_key = APIKeyManager._get_machine_key()
+            fernet_key = base64.urlsafe_b64encode(machine_key)
+            fernet = Fernet(fernet_key)
+            
+            try:
+                decrypted = fernet.decrypt(encrypted_data)
+                config_data = json.loads(decrypted.decode())
+                if 'my_channel_url' not in config_data:
+                    config_data['my_channel_url'] = ''
+                if 'channel_ids' not in config_data:
+                    config_data['channel_ids'] = []
+                if 'translate_api_key' not in config_data:
+                    config_data['translate_api_key'] = ''
+                if 'gemini_api_key' not in config_data:
+                    config_data['gemini_api_key'] = ''
+                return config_data
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                decrypted = fernet.decrypt(encrypted_data)
+                api_key = decrypted.decode()
+                return {'api_key': api_key, 'channel_ids': [], 'my_channel_url': '', 'translate_api_key': '', 'gemini_api_key': ''}
+        except Exception:
+            return {'api_key': '', 'channel_ids': [], 'my_channel_url': '', 'translate_api_key': '', 'gemini_api_key': ''}
+    
+    @staticmethod
+    def save_api_key(api_key: str) -> bool:
+        """API 키만 저장 (기존 설정 유지)"""
+        config = APIKeyManager.load_config()
+        return APIKeyManager.save_config(
+            api_key,
+            config.get('channel_ids', []),
+            config.get('my_channel_url', ''),
+            config.get('translate_api_key', ''),
+            config.get('gemini_api_key', '')
+        )
+    
+    @staticmethod
+    def load_api_key() -> str:
+        """API 키만 로드"""
+        config = APIKeyManager.load_config()
+        return config.get('api_key', '')
+    
+    @staticmethod
+    def save_channel_ids(channel_ids: List[str]) -> bool:
+        """채널 ID 목록만 저장 (기존 설정 유지)"""
+        config = APIKeyManager.load_config()
+        return APIKeyManager.save_config(
+            config.get('api_key', ''),
+            channel_ids,
+            config.get('my_channel_url', ''),
+            config.get('translate_api_key', ''),
+            config.get('gemini_api_key', '')
+        )
+    
+    @staticmethod
+    def load_channel_ids() -> List[str]:
+        """채널 ID 목록만 로드"""
+        config = APIKeyManager.load_config()
+        return config.get('channel_ids', [])
+    
+    @staticmethod
+    def save_my_channel_url(my_channel_url: str) -> bool:
+        """내 채널 URL만 저장 (기존 설정 유지)"""
+        config = APIKeyManager.load_config()
+        return APIKeyManager.save_config(
+            config.get('api_key', ''),
+            config.get('channel_ids', []),
+            my_channel_url,
+            config.get('translate_api_key', ''),
+            config.get('gemini_api_key', '')
+        )
+    
+    @staticmethod
+    def load_my_channel_url() -> str:
+        """내 채널 URL만 로드"""
+        config = APIKeyManager.load_config()
+        return config.get('my_channel_url', '')
+
+    @staticmethod
+    def save_translate_api_key(translate_api_key: str) -> bool:
+        """구글 번역 API 키만 저장 (기존 설정 유지)"""
+        config = APIKeyManager.load_config()
+        return APIKeyManager.save_config(
+            config.get('api_key', ''),
+            config.get('channel_ids', []),
+            config.get('my_channel_url', ''),
+            translate_api_key,
+            config.get('gemini_api_key', '')
+        )
+
+    @staticmethod
+    def load_translate_api_key() -> str:
+        """구글 번역 API 키만 로드"""
+        config = APIKeyManager.load_config()
+        return config.get('translate_api_key', '')
+
+    @staticmethod
+    def save_gemini_api_key(gemini_api_key: str) -> bool:
+        """제미나이 API 키만 저장 (기존 설정 유지)"""
+        config = APIKeyManager.load_config()
+        return APIKeyManager.save_config(
+            config.get('api_key', ''),
+            config.get('channel_ids', []),
+            config.get('my_channel_url', ''),
+            config.get('translate_api_key', ''),
+            gemini_api_key
+        )
+
+    @staticmethod
+    def load_gemini_api_key() -> str:
+        """제미나이 API 키만 로드"""
+        config = APIKeyManager.load_config()
+        return config.get('gemini_api_key', '')
+    
+    @staticmethod
+    def delete_config() -> bool:
+        """저장된 레지스트리 설정 삭제"""
+        import winreg
+        try:
+            key = APIKeyManager._get_registry_handle()
+            if key is None:
+                return False
+            
+            try:
+                winreg.DeleteValue(key, APIKeyManager.REG_VALUE_NAME)
+                return True
+            except WindowsError:
+                return True
+            finally:
+                winreg.CloseKey(key)
+        except Exception:
+            return False
+    
+    @staticmethod
+    def delete_api_key() -> bool:
+        """저장된 API 키 파일 삭제 (하위 호환성)"""
+        return APIKeyManager.delete_config()
+    
+    @staticmethod
+    def obfuscate_key_display(api_key: str) -> str:
+        """API 키를 화면에 표시할 때 난독화"""
+        if not api_key:
+            return "미설정"
+        if len(api_key) <= 8:
+            return "*" * len(api_key)
+        return api_key[:4] + "*" * (len(api_key) - 8) + api_key[-4:]
+
+class YouTubeAnalyzer:
+    def __init__(self, api_key: str):
+        self.api_key = api_key
+        self.youtube = build('youtube', 'v3', developerKey=api_key)
+        
+    def get_quota_usage(self) -> Dict:
+        """API 할당량 사용량 확인 (추정치)"""
+        try:
+            # 가장 저렴한 비용의 API 호출로 테스트 (1 unit)
+            # 인기 있는 채널 ID를 사용하여 테스트
+            response = self.youtube.channels().list(
+                part='snippet',
+                id='UC_x5XG1OV2P6uZZ5FSM9Ttw',  # Google Developers 채널
+                maxResults=1
+            ).execute()
+            
+            # API 호출이 성공하면 키가 유효함
+            return {
+                'available': True,
+                'estimated_remaining': 'Unknown',  # 실제 할당량은 알 수 없음
+                'status': 'active'
+            }
+        except HttpError as e:
+            if e.resp.status == 403:
+                error_details = str(e).lower()
+                if 'quotaexceeded' in error_details or 'quota' in error_details:
+                    return {
+                        'available': False,
+                        'estimated_remaining': 0,
+                        'status': 'quota_exceeded'
+                    }
+                elif 'api' in error_details and 'key' in error_details:
+                    return {
+                        'available': False,
+                        'estimated_remaining': 0,
+                        'status': 'invalid_key'
+                    }
+                else:
+                    return {
+                        'available': False,
+                        'estimated_remaining': 0,
+                        'status': 'permission_denied'
+                    }
+            elif e.resp.status == 400:
+                return {
+                    'available': False,
+                    'estimated_remaining': 0,
+                    'status': 'bad_request'
+                }
+            elif e.resp.status == 401:
+                return {
+                    'available': False,
+                    'estimated_remaining': 0,
+                    'status': 'unauthorized'
+                }
+            else:
+                return {
+                    'available': False,
+                    'estimated_remaining': 0,
+                    'status': f'error_{e.resp.status}'
+                }
+        except Exception as e:
+            return {
+                'available': False,
+                'estimated_remaining': 0,
+                'status': f'connection_error'
+            }
+    
+    def search_videos(self, keyword: str, max_results: int = 50, 
+                     region_code: str = 'KR', language: str = 'ko',
+                     published_after: datetime = None) -> List[Dict]:
+        try:
+            if published_after is None:
+                published_after = datetime.now() - timedelta(days=10)
+            
+            search_response = self.youtube.search().list(
+                q=keyword,
+                part='id,snippet',
+                type='video',
+                maxResults=max_results,
+                regionCode=region_code,
+                relevanceLanguage=language,
+                publishedAfter=published_after.isoformat() + 'Z',
+                order='relevance'
+            ).execute()
+            
+            video_ids = [item['id']['videoId'] for item in search_response['items']]
+            return self.get_video_details(video_ids)
+            
+        except HttpError as e:
+            raise Exception(f"YouTube API Error: {e}")
+    
+    def get_video_details(self, video_ids: List[str]) -> List[Dict]:
+        try:
+            videos_response = self.youtube.videos().list(
+                part='snippet,statistics,contentDetails',
+                id=','.join(video_ids)
+            ).execute()
+            
+            results = []
+            for video in videos_response['items']:
+                snippet = video['snippet']
+                stats = video['statistics']
+                content_details = video['contentDetails']
+                
+                # 채널 정보 가져오기
+                channel_info = self.get_channel_info(snippet['channelId'])
+                
+                # 시간당 조회수 계산
+                upload_date = datetime.fromisoformat(snippet['publishedAt'].replace('Z', '+00:00'))
+                hours_since_upload = (datetime.now().astimezone() - upload_date).total_seconds() / 3600
+                hourly_views = int(stats.get('viewCount', 0)) / max(hours_since_upload, 1)
+                
+                # 좋아요/구독자 비율 계산
+                likes = int(stats.get('likeCount', 0))
+                subscribers = channel_info.get('subscriber_count', 0)
+                like_subscriber_ratio = (likes / subscribers * 100) if subscribers > 0 else 0
+                
+                # 썸네일 URL 가져오기
+                thumbnail_url = ''
+                if 'thumbnails' in snippet:
+                    thumbnails = snippet['thumbnails']
+                    if 'medium' in thumbnails:
+                        thumbnail_url = thumbnails['medium']['url']
+                    elif 'default' in thumbnails:
+                        thumbnail_url = thumbnails['default']['url']
+                
+                # 영상 길이를 초 단위로 변환
+                duration_seconds = 0
+                duration_str = content_details.get('duration', '')
+                if duration_str:
+                    try:
+                        duration = isodate.parse_duration(duration_str)
+                        duration_seconds = int(duration.total_seconds())
+                    except:
+                        duration_seconds = 0
+                
+                # 쇼츠 여부 확인
+                video_id = video['id']
+                is_short = self.check_if_short(video_id)
+                
+                results.append({
+                    'channel_name': snippet['channelTitle'],
+                    'channel_thumbnail': channel_info.get('thumbnail', ''),
+                    'title': snippet['title'],
+                    'upload_date': upload_date.strftime('%Y-%m-%d %H:%M'),
+                    'view_count': int(stats.get('viewCount', 0)),
+                    'hourly_views': round(hourly_views, 1),
+                    'subscriber_count': subscribers,
+                    'like_subscriber_ratio': round(like_subscriber_ratio, 2),
+                    'duration': content_details.get('duration', ''),
+                    'duration_seconds': duration_seconds,
+                    'is_short': is_short,
+                    'video_url': f"https://www.youtube.com/watch?v={video['id']}",
+                    'channel_url': f"https://www.youtube.com/channel/{snippet['channelId']}",
+                    'thumbnail_url': thumbnail_url
+                })
+            
+            return results
+            
+        except HttpError as e:
+            raise Exception(f"YouTube API Error: {e}")
+    
+    def get_channel_info(self, channel_id: str) -> Dict:
+        try:
+            channel_response = self.youtube.channels().list(
+                part='snippet,statistics',
+                id=channel_id
+            ).execute()
+            
+            if channel_response['items']:
+                channel = channel_response['items'][0]
+                return {
+                    'subscriber_count': int(channel['statistics'].get('subscriberCount', 0)),
+                    'thumbnail': channel['snippet']['thumbnails']['default']['url']
+                }
+            return {'subscriber_count': 0, 'thumbnail': ''}
+            
+        except HttpError:
+            return {'subscriber_count': 0, 'thumbnail': ''}
+    
+    def check_if_short(self, video_id: str) -> bool:
+        """URL 기반으로 영상이 쇼츠인지 확인"""
+        try:
+            shorts_url = f"https://www.youtube.com/shorts/{video_id}"
+            response = requests.head(shorts_url, timeout=5, allow_redirects=False)
+            # 200 응답이면 쇼츠, 리다이렉트되면 일반 영상
+            return response.status_code == 200
+        except:
+            return False
+    
+    def get_channel_info_by_id(self, channel_id: str) -> Dict:
+        """채널 ID로 채널 정보 조회"""
+        try:
+            channel_response = self.youtube.channels().list(
+                part='snippet,statistics',
+                id=channel_id
+            ).execute()
+            
+            if channel_response['items']:
+                channel = channel_response['items'][0]
+                snippet = channel['snippet']
+                statistics = channel['statistics']
+                
+                return {
+                    'channel_id': channel_id,
+                    'channel_title': snippet['title'],
+                    'description': snippet['description'][:100] + '...' if len(snippet['description']) > 100 else snippet['description'],
+                    'thumbnail': snippet['thumbnails']['default']['url'] if 'thumbnails' in snippet else '',
+                    'subscriber_count': statistics.get('subscriberCount', '0'),
+                    'video_count': statistics.get('videoCount', '0')
+                }
+            else:
+                raise Exception("채널을 찾을 수 없습니다")
+                
+        except HttpError as e:
+            raise Exception(f"채널 정보 조회 실패: {e}")
+    
+    def get_channels_info_by_ids(self, channel_ids: List[str]) -> List[Dict]:
+        """여러 채널 ID로 채널 정보 일괄 조회"""
+        try:
+            channels_info = []
+            # API 호출 제한을 고려하여 50개씩 나누어 처리
+            for i in range(0, len(channel_ids), 50):
+                batch_ids = channel_ids[i:i+50]
+                
+                channel_response = self.youtube.channels().list(
+                    part='snippet,statistics',
+                    id=','.join(batch_ids)
+                ).execute()
+                
+                for channel in channel_response['items']:
+                    snippet = channel['snippet']
+                    statistics = channel['statistics']
+                    
+                    channels_info.append({
+                        'channel_id': channel['id'],
+                        'channel_title': snippet['title'],
+                        'description': snippet['description'][:100] + '...' if len(snippet['description']) > 100 else snippet['description'],
+                        'thumbnail': snippet['thumbnails']['default']['url'] if 'thumbnails' in snippet else '',
+                        'subscriber_count': statistics.get('subscriberCount', '0'),
+                        'video_count': statistics.get('videoCount', '0')
+                    })
+            
+            return channels_info
+            
+        except HttpError as e:
+            raise Exception(f"채널 정보 조회 실패: {e}")
+    
+    def get_channel_id_from_url(self, channel_url: str) -> str:
+        """채널 URL에서 채널 ID 추출"""
+        try:
+            # 다양한 채널 URL 형태 처리
+            if '/channel/' in channel_url:
+                # https://www.youtube.com/channel/UC_x5XG1OV2P6uZZ5FSM9Ttw
+                channel_id = channel_url.split('/channel/')[-1].split('/')[0].split('?')[0]
+                return channel_id
+            elif '/@' in channel_url:
+                # https://www.youtube.com/@channelname -> handle로 검색해서 채널 ID 찾기
+                handle = channel_url.split('/@')[-1].split('/')[0].split('?')[0]
+                return self.get_channel_id_by_handle(handle)
+            elif '/c/' in channel_url:
+                # https://www.youtube.com/c/channelname -> custom URL로 검색
+                custom_url = channel_url.split('/c/')[-1].split('/')[0].split('?')[0]
+                return self.get_channel_id_by_custom_url(custom_url)
+            elif '/user/' in channel_url:
+                # https://www.youtube.com/user/username -> 사용자명으로 검색
+                username = channel_url.split('/user/')[-1].split('/')[0].split('?')[0]
+                return self.get_channel_id_by_username(username)
+            else:
+                raise Exception("지원하지 않는 채널 URL 형식입니다.")
+        except Exception as e:
+            raise Exception(f"채널 URL 처리 실패: {e}")
+    
+    def get_channel_id_by_handle(self, handle: str) -> str:
+        """채널 핸들(@이름)로 채널 ID 조회"""
+        try:
+            # Search API를 사용해서 채널 검색
+            search_response = self.youtube.search().list(
+                part='snippet',
+                q=handle,
+                type='channel',
+                maxResults=10
+            ).execute()
+            
+            for item in search_response['items']:
+                # 핸들이 정확히 일치하는 채널 찾기
+                if item['snippet']['title'].lower() == handle.lower() or handle.lower() in item['snippet']['title'].lower():
+                    return item['snippet']['channelId']
+            
+            raise Exception(f"핸들 '{handle}'에 해당하는 채널을 찾을 수 없습니다.")
+        except HttpError as e:
+            raise Exception(f"채널 핸들 검색 실패: {e}")
+    
+    def get_channel_id_by_custom_url(self, custom_url: str) -> str:
+        """커스텀 URL로 채널 ID 조회"""
+        # Custom URL은 Search API로 검색
+        return self.get_channel_id_by_handle(custom_url)
+    
+    def get_channel_id_by_username(self, username: str) -> str:
+        """사용자명으로 채널 ID 조회"""
+        try:
+            # 사용자명으로 채널 조회
+            channel_response = self.youtube.channels().list(
+                part='id',
+                forUsername=username
+            ).execute()
+            
+            if channel_response['items']:
+                return channel_response['items'][0]['id']
+            else:
+                # 사용자명이 없으면 검색으로 시도
+                return self.get_channel_id_by_handle(username)
+        except HttpError as e:
+            raise Exception(f"사용자명 조회 실패: {e}")
+    
+    def get_channel_subscriptions(self, my_channel_url: str) -> List[Dict]:
+        """내 채널 URL로 구독 채널 목록 조회 (공개된 구독 목록만)"""
+        try:
+            # 채널 URL에서 채널 ID 추출
+            my_channel_id = self.get_channel_id_from_url(my_channel_url)
+            
+            # 해당 채널의 구독 목록 조회 (공개된 것만)
+            subscriptions_response = self.youtube.subscriptions().list(
+                part='snippet',
+                channelId=my_channel_id,
+                maxResults=50
+            ).execute()
+            
+            subscriptions = []
+            for item in subscriptions_response['items']:
+                snippet = item['snippet']
+                subscriptions.append({
+                    'channel_id': snippet['resourceId']['channelId'],
+                    'channel_title': snippet['title'],
+                    'description': snippet['description'][:100] + '...' if len(snippet['description']) > 100 else snippet['description'],
+                    'thumbnail': snippet['thumbnails']['default']['url'] if 'thumbnails' in snippet else '',
+                    'published_at': snippet['publishedAt']
+                })
+            
+            return subscriptions
+            
+        except HttpError as e:
+            error_msg = str(e).lower()
+            if 'forbidden' in error_msg or '403' in error_msg:
+                raise Exception("구독 목록이 비공개로 설정되어 있거나 접근 권한이 없습니다.")
+            else:
+                raise Exception(f"구독 채널 조회 실패: {e}")
+        except Exception as e:
+            raise Exception(f"구독 채널 조회 실패: {e}")
+    
+    def search_videos_from_subscribed_channels(self, subscribed_channel_ids: List[str], max_results: int = 50, 
+                                             region_code: str = 'KR', language: str = 'ko',
+                                             published_after: datetime = None, **filters) -> List[Dict]:
+        """구독 채널들에서 최신 인기 영상 검색 (키워드 무관)"""
+        try:
+            all_results = []
+            
+            if published_after is None:
+                published_after = datetime.now() - timedelta(days=10)
+            
+            # 각 채널에서 인기 영상들 가져오기
+            for channel_id in subscribed_channel_ids:
+                try:
+                    # 채널의 최신 인기 영상들 검색
+                    search_response = self.youtube.search().list(
+                        part='id,snippet',
+                        channelId=channel_id,
+                        type='video',
+                        maxResults=min(max_results // len(subscribed_channel_ids) + 2, 10),
+                        regionCode=region_code,
+                        relevanceLanguage=language,
+                        publishedAfter=published_after.isoformat() + 'Z',
+                        order='viewCount'  # 조회수 순으로 정렬
+                    ).execute()
+                    
+                    if search_response['items']:
+                        video_ids = [item['id']['videoId'] for item in search_response['items']]
+                        channel_results = self.get_video_details(video_ids)
+                        all_results.extend(channel_results)
+                        
+                except HttpError:
+                    # 개별 채널 검색 실패시 건너뛰기
+                    continue
+            
+            # 결과 수 제한 및 인기도 순 정렬
+            all_results.sort(key=lambda x: x.get('hourly_views', 0), reverse=True)
+            return all_results[:max_results]
+            
+        except Exception as e:
+            raise Exception(f"구독 채널 검색 실패: {e}")
+    
+    def search_videos_by_channels(self, keyword: str, channel_ids: List[str], max_results: int = 50, 
+                                 region_code: str = 'KR', language: str = 'ko',
+                                 published_after: datetime = None) -> List[Dict]:
+        """특정 채널들에서 키워드 검색"""
+        try:
+            all_results = []
+            
+            for channel_id in channel_ids:
+                try:
+                    if published_after is None:
+                        published_after = datetime.now() - timedelta(days=10)
+                    
+                    search_response = self.youtube.search().list(
+                        q=keyword,
+                        part='id,snippet',
+                        type='video',
+                        channelId=channel_id,
+                        maxResults=min(max_results // len(channel_ids) + 5, 20),  # 채널당 최대 결과 수
+                        regionCode=region_code,
+                        relevanceLanguage=language,
+                        publishedAfter=published_after.isoformat() + 'Z',
+                        order='relevance'
+                    ).execute()
+                    
+                    if search_response['items']:
+                        video_ids = [item['id']['videoId'] for item in search_response['items']]
+                        channel_results = self.get_video_details(video_ids)
+                        all_results.extend(channel_results)
+                        
+                except HttpError:
+                    # 개별 채널 검색 실패시 건너뛰기
+                    continue
+            
+            # 결과 수 제한
+            return all_results[:max_results]
+            
+        except Exception as e:
+            raise Exception(f"채널별 검색 실패: {e}")
+
+class APIKeyDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.init_ui()
+
+    def init_ui(self):
+        self.setWindowTitle('API 키 설정')
+        self.setGeometry(200, 200, 600, 700)
+
+        layout = QVBoxLayout(self)
+
+        # 제목
+        title_label = QLabel("YouTube Hot Finder API 키 설정")
+        title_label.setStyleSheet("QLabel { font-weight: bold; font-size: 16px; margin-bottom: 10px; }")
+        layout.addWidget(title_label)
+
+        # YouTube Data API 설정
+        youtube_group = QGroupBox("1. YouTube Data API v3")
+        youtube_layout = QVBoxLayout(youtube_group)
+
+        youtube_help = QTextBrowser()
+        youtube_help.setMaximumHeight(100)
+        youtube_help.setHtml("""
+        <p><b>YouTube Data API v3 키 발급 방법:</b></p>
+        <ol>
+        <li><a href="https://console.cloud.google.com/">Google Cloud Console</a>에 접속</li>
+        <li>프로젝트 생성 → API 및 서비스 → 라이브러리</li>
+        <li>"YouTube Data API v3" 검색 후 사용 설정</li>
+        <li>사용자 인증 정보 → API 키 만들기</li>
+        </ol>
+        """)
+        youtube_layout.addWidget(youtube_help)
+
+        self.youtube_api_input = QLineEdit()
+        self.youtube_api_input.setPlaceholderText("YouTube Data API v3 키를 입력하세요")
+        self.youtube_api_input.setText(APIKeyManager.load_api_key())
+        youtube_layout.addWidget(self.youtube_api_input)
+
+        layout.addWidget(youtube_group)
+
+        # Google Translate API 설정
+        translate_group = QGroupBox("2. Google Translate API")
+        translate_layout = QVBoxLayout(translate_group)
+
+        translate_help = QTextBrowser()
+        translate_help.setMaximumHeight(100)
+        translate_help.setHtml("""
+        <p><b>Google Translate API 키 발급 방법:</b></p>
+        <ol>
+        <li><a href="https://console.cloud.google.com/">Google Cloud Console</a>에서 같은 프로젝트 사용</li>
+        <li>API 및 서비스 → 라이브러리</li>
+        <li>"Cloud Translation API" 검색 후 사용 설정</li>
+        <li>같은 API 키 사용 가능 (또는 별도 키 생성)</li>
+        </ol>
+        """)
+        translate_layout.addWidget(translate_help)
+
+        self.translate_api_input = QLineEdit()
+        self.translate_api_input.setPlaceholderText("Google Translate API 키를 입력하세요")
+        self.translate_api_input.setText(APIKeyManager.load_translate_api_key())
+        translate_layout.addWidget(self.translate_api_input)
+
+        layout.addWidget(translate_group)
+
+        # Google Gemini API 설정
+        gemini_group = QGroupBox("3. Google Gemini API")
+        gemini_layout = QVBoxLayout(gemini_group)
+
+        gemini_help = QTextBrowser()
+        gemini_help.setMaximumHeight(100)
+        gemini_help.setHtml("""
+        <p><b>Google Gemini API 키 발급 방법:</b></p>
+        <ol>
+        <li><a href="https://ai.google.dev/">Google AI Studio</a>에 접속</li>
+        <li>"Get API key" 버튼 클릭</li>
+        <li>Google 계정으로 로그인</li>
+        <li>"Create API key" 버튼으로 키 생성</li>
+        </ol>
+        """)
+        gemini_layout.addWidget(gemini_help)
+
+        self.gemini_api_input = QLineEdit()
+        self.gemini_api_input.setPlaceholderText("Google Gemini API 키를 입력하세요")
+        self.gemini_api_input.setText(APIKeyManager.load_gemini_api_key())
+        gemini_layout.addWidget(self.gemini_api_input)
+
+        layout.addWidget(gemini_group)
+
+        # 주의사항
+        warning_group = QGroupBox("⚠️ 주의사항")
+        warning_layout = QVBoxLayout(warning_group)
+
+        warning_text = QLabel("""
+• API 키는 암호화되어 로컬에 안전하게 저장됩니다.
+• YouTube API는 일일 할당량이 10,000 units입니다.
+• Google Translate API는 유료 서비스입니다 (월 $20까지 무료).
+• Gemini API는 월 1,500회까지 무료입니다.
+• API 키는 절대 다른 사람과 공유하지 마세요!
+        """)
+        warning_text.setWordWrap(True)
+        warning_text.setStyleSheet("QLabel { color: #d32f2f; }")
+        warning_layout.addWidget(warning_text)
+
+        layout.addWidget(warning_group)
+
+        # 버튼
+        button_layout = QHBoxLayout()
+
+        save_button = QPushButton("저장")
+        save_button.clicked.connect(self.save_api_keys)
+        button_layout.addWidget(save_button)
+
+        cancel_button = QPushButton("취소")
+        cancel_button.clicked.connect(self.reject)
+        button_layout.addWidget(cancel_button)
+
+        layout.addLayout(button_layout)
+
+    def save_api_keys(self):
+        """API 키들 저장"""
+        youtube_key = self.youtube_api_input.text().strip()
+        translate_key = self.translate_api_input.text().strip()
+        gemini_key = self.gemini_api_input.text().strip()
+
+        if not youtube_key:
+            QMessageBox.warning(self, "경고", "YouTube API 키는 필수입니다.")
+            return
+
+        try:
+            # YouTube API 키 저장
+            if not APIKeyManager.save_api_key(youtube_key):
+                raise Exception("YouTube API 키 저장 실패")
+
+            # Google Translate API 키 저장 (선택사항)
+            if translate_key:
+                if not APIKeyManager.save_translate_api_key(translate_key):
+                    raise Exception("Google Translate API 키 저장 실패")
+
+            # Gemini API 키 저장 (선택사항)
+            if gemini_key:
+                if not APIKeyManager.save_gemini_api_key(gemini_key):
+                    raise Exception("Gemini API 키 저장 실패")
+
+            QMessageBox.information(self, "완료", "API 키가 성공적으로 저장되었습니다.")
+            self.accept()
+
+        except Exception as e:
+            QMessageBox.critical(self, "오류", f"API 키 저장 중 오류가 발생했습니다:\n{str(e)}")
+
+class ScriptEditorDialog(QDialog):
+    def __init__(self, video_url: str, video_title: str = "", parent=None):
+        super().__init__(parent)
+        self.video_url = video_url
+        self.video_title = video_title
+        self.video_id = self.extract_video_id(video_url)
+        self.init_ui()
+
+    def extract_video_id(self, video_url: str) -> str:
+        """YouTube URL에서 비디오 ID 추출"""
+        try:
+            if 'watch?v=' in video_url:
+                return video_url.split('watch?v=')[1].split('&')[0]
+            elif 'youtu.be/' in video_url:
+                return video_url.split('youtu.be/')[1].split('?')[0]
+            else:
+                return ""
+        except:
+            return ""
+
+    def init_ui(self):
+        self.setWindowTitle(f'스크립트 편집 - {self.video_title[:50]}...')
+        self.setGeometry(100, 100, 1400, 800)
+
+        layout = QVBoxLayout(self)
+
+        # 제목 영역
+        title_layout = QHBoxLayout()
+        title_label = QLabel(f"📝 스크립트 편집: {self.video_title}")
+        title_label.setStyleSheet("QLabel { font-weight: bold; font-size: 14px; }")
+        title_layout.addWidget(title_label)
+
+        video_link_btn = QPushButton("🎬 원본 영상 보기")
+        video_link_btn.clicked.connect(self.open_original_video)
+        title_layout.addWidget(video_link_btn)
+
+        layout.addLayout(title_layout)
+
+        # 3분할 스플리터
+        splitter = QSplitter(Qt.Horizontal)
+
+        # 왼쪽: 원본 스크립트
+        left_group = QGroupBox("원본 스크립트")
+        left_layout = QVBoxLayout(left_group)
+
+        # 스크립트 로드 버튼
+        load_btn_layout = QHBoxLayout()
+        self.load_script_btn = QPushButton("📥 스크립트 로드")
+        self.load_script_btn.clicked.connect(self.load_script)
+        load_btn_layout.addWidget(self.load_script_btn)
+
+        self.script_status_label = QLabel("스크립트를 로드해주세요")
+        self.script_status_label.setStyleSheet("QLabel { color: #666; font-size: 11px; }")
+        load_btn_layout.addWidget(self.script_status_label)
+        load_btn_layout.addStretch()
+
+        left_layout.addLayout(load_btn_layout)
+
+        # 원본 스크립트 텍스트
+        self.original_script = QPlainTextEdit()
+        self.original_script.setPlaceholderText("여기에 원본 스크립트가 표시됩니다...\n\n💡 팁: 자막이 없는 영상의 경우 직접 스크립트를 복사해서 붙여넣을 수 있습니다.")
+        self.original_script.setReadOnly(False)  # 편집 가능하게 변경
+        left_layout.addWidget(self.original_script)
+
+        splitter.addWidget(left_group)
+
+        # 가운데: 번역된 스크립트
+        middle_group = QGroupBox("번역된 스크립트")
+        middle_layout = QVBoxLayout(middle_group)
+
+        # 번역 버튼
+        translate_btn_layout = QHBoxLayout()
+        self.translate_btn = QPushButton("🌍 한국어로 번역")
+        self.translate_btn.clicked.connect(self.translate_script)
+        self.translate_btn.setEnabled(False)
+        translate_btn_layout.addWidget(self.translate_btn)
+
+        self.translate_status_label = QLabel("번역 대기 중")
+        self.translate_status_label.setStyleSheet("QLabel { color: #666; font-size: 11px; }")
+        translate_btn_layout.addWidget(self.translate_status_label)
+        translate_btn_layout.addStretch()
+
+        middle_layout.addLayout(translate_btn_layout)
+
+        # 번역된 스크립트 텍스트
+        self.translated_script = QPlainTextEdit()
+        self.translated_script.setPlaceholderText("번역된 스크립트가 여기에 표시됩니다...")
+        middle_layout.addWidget(self.translated_script)
+
+        splitter.addWidget(middle_group)
+
+        # 오른쪽: 추가 기능 (나중에 구현)
+        right_group = QGroupBox("추가 기능")
+        right_layout = QVBoxLayout(right_group)
+
+        # 임시 레이블
+        future_label = QLabel("🚀 추후 구현 예정:\n\n• AI 요약 기능\n• 키워드 추출\n• 스크립트 편집\n• 내보내기 기능")
+        future_label.setStyleSheet("QLabel { color: #666; }")
+        right_layout.addWidget(future_label)
+
+        right_layout.addStretch()
+        splitter.addWidget(right_group)
+
+        # 스플리터 비율 설정 (4:4:2)
+        splitter.setStretchFactor(0, 4)
+        splitter.setStretchFactor(1, 4)
+        splitter.setStretchFactor(2, 2)
+
+        layout.addWidget(splitter)
+
+        # 하단 버튼
+        button_layout = QHBoxLayout()
+
+        export_btn = QPushButton("💾 내보내기")
+        export_btn.clicked.connect(self.export_script)
+        button_layout.addWidget(export_btn)
+
+        button_layout.addStretch()
+
+        close_btn = QPushButton("닫기")
+        close_btn.clicked.connect(self.close)
+        button_layout.addWidget(close_btn)
+
+        layout.addLayout(button_layout)
+
+    def open_original_video(self):
+        """원본 영상 열기"""
+        QDesktopServices.openUrl(QUrl(self.video_url))
+
+    def load_script(self):
+        """YouTube Transcript API로 스크립트 로드 (OAuth 불필요)"""
+        if not self.video_id:
+            QMessageBox.warning(self, "오류", "올바른 YouTube URL이 아닙니다.\n\n지원하는 URL 형식:\n• https://www.youtube.com/watch?v=VIDEO_ID\n• https://youtu.be/VIDEO_ID")
+            return
+
+        self.load_script_btn.setEnabled(False)
+        self.script_status_label.setText("자막 검색 중...")
+        self.script_status_label.setStyleSheet("QLabel { color: #666; font-size: 11px; }")
+
+        try:
+            # YouTube Transcript API로 자막 가져오기 (OAuth 불필요)
+            script_text = self.fetch_video_captions("", self.video_id)  # API 키 불필요
+
+            if script_text and not script_text.startswith("❌") and not script_text.startswith("⚠️"):
+                self.original_script.setPlainText(script_text)
+                self.script_status_label.setText("✅ 자막 로드 완료")
+                self.script_status_label.setStyleSheet("QLabel { color: #2e7d32; font-size: 11px; }")
+                self.translate_btn.setEnabled(True)
+
+                # 성공 메시지
+                if "한국어" in script_text:
+                    QMessageBox.information(self, "성공", "한국어 자막을 성공적으로 가져왔습니다! 🎉")
+                elif "영어" in script_text:
+                    QMessageBox.information(self, "성공", "영어 자막을 가져왔습니다.\n번역 버튼을 눌러 한국어로 번역할 수 있습니다.")
+                else:
+                    QMessageBox.information(self, "성공", "자막을 가져왔습니다.\n번역 기능을 사용해 한국어로 번역할 수 있습니다.")
+            else:
+                # 오류 상황 처리
+                self.original_script.setPlainText(script_text if script_text else "자막을 찾을 수 없습니다.")
+                self.script_status_label.setText("❌ 자막 없음")
+                self.script_status_label.setStyleSheet("QLabel { color: #d32f2f; font-size: 11px; }")
+
+                if "자막이 비활성화" in script_text:
+                    QMessageBox.information(self, "자막 없음",
+                        "이 영상은 자막을 제공하지 않습니다.\n\n"
+                        "💡 해결 방법:\n"
+                        "• 다른 영상을 선택해보세요\n"
+                        "• 직접 스크립트를 복사해서 붙여넣을 수 있습니다\n"
+                        "• 자막이 있는 영상을 찾아보세요")
+                elif "영상을 찾을 수 없습니다" in script_text:
+                    QMessageBox.warning(self, "영상 오류",
+                        "영상에 접근할 수 없습니다.\n\n"
+                        "• 영상이 삭제되었거나 비공개일 수 있습니다\n"
+                        "• URL이 올바른지 확인해주세요")
+                else:
+                    QMessageBox.information(self, "자막 없음",
+                        "이 영상에는 자막이 없습니다.\n\n"
+                        "원본 스크립트 영역에 직접 텍스트를 붙여넣어서 사용할 수 있습니다.")
+
+        except Exception as e:
+            self.script_status_label.setText("❌ 로드 실패")
+            self.script_status_label.setStyleSheet("QLabel { color: #d32f2f; font-size: 11px; }")
+            QMessageBox.critical(self, "오류", f"자막 로드 중 오류가 발생했습니다:\n\n{str(e)}\n\n다시 시도해보세요.")
+
+        finally:
+            self.load_script_btn.setEnabled(True)
+
+    def fetch_video_captions(self, api_key: str, video_id: str) -> str:
+        """YouTube Transcript API로 비디오 자막 가져오기 (OAuth 불필요)"""
+        try:
+            from youtube_transcript_api import YouTubeTranscriptApi
+            from youtube_transcript_api._errors import TranscriptsDisabled, NoTranscriptFound
+
+            # 한국어 자막을 우선적으로 시도
+            try:
+                transcript_list = YouTubeTranscriptApi.list_transcripts(video_id)
+
+                # 한국어 자막 찾기
+                try:
+                    transcript = transcript_list.find_transcript(['ko', 'ko-KR'])
+                    captions = transcript.fetch()
+                    language = "한국어"
+                except NoTranscriptFound:
+                    # 한국어가 없으면 영어 시도
+                    try:
+                        transcript = transcript_list.find_transcript(['en', 'en-US', 'en-GB'])
+                        captions = transcript.fetch()
+                        language = "영어"
+                    except NoTranscriptFound:
+                        # 사용 가능한 첫 번째 언어 사용
+                        available_transcripts = list(transcript_list)
+                        if available_transcripts:
+                            transcript = available_transcripts[0]
+                            captions = transcript.fetch()
+                            language = transcript.language
+                        else:
+                            return ""
+
+                # 자막 텍스트 조합
+                full_text = []
+                for caption in captions:
+                    # 시간 정보와 함께 텍스트 추가
+                    start_time = int(caption['start'])
+                    minutes = start_time // 60
+                    seconds = start_time % 60
+                    timestamp = f"[{minutes:02d}:{seconds:02d}]"
+
+                    text = caption['text'].strip()
+                    if text:  # 빈 텍스트는 제외
+                        full_text.append(f"{timestamp} {text}")
+
+                if full_text:
+                    result = f"=== {language} 자막 ===\n"
+                    result += f"비디오 ID: {video_id}\n"
+                    result += f"총 {len(full_text)}개 자막 세그먼트\n\n"
+                    result += "\n".join(full_text)
+                    return result
+                else:
+                    return ""
+
+            except TranscriptsDisabled:
+                return f"비디오 ID: {video_id}\n\n❌ 이 영상은 자막이 비활성화되어 있습니다.\n\n영상 제작자가 자막을 제공하지 않거나 자막 기능을 끈 상태입니다."
+
+        except ImportError:
+            return f"비디오 ID: {video_id}\n\n⚠️ youtube-transcript-api 라이브러리가 필요합니다.\n\n설치 명령: pip install youtube-transcript-api"
+        except Exception as e:
+            error_message = str(e).lower()
+            if "video unavailable" in error_message or "video not found" in error_message:
+                return f"비디오 ID: {video_id}\n\n❌ 영상을 찾을 수 없습니다.\n\n• 영상이 삭제되었거나 비공개일 수 있습니다.\n• 영상 URL이 올바른지 확인해주세요."
+            elif "transcript" in error_message and "disabled" in error_message:
+                return f"비디오 ID: {video_id}\n\n❌ 자막이 비활성화되어 있습니다.\n\n이 영상에는 자막이 제공되지 않습니다."
+            else:
+                return f"비디오 ID: {video_id}\n\n❌ 자막 가져오기 실패\n\n오류 내용: {str(e)}\n\n다시 시도하거나 다른 영상을 선택해주세요."
+
+    def translate_script(self):
+        """Google Translate API로 스크립트 번역"""
+        original_text = self.original_script.toPlainText().strip()
+        if not original_text:
+            QMessageBox.warning(self, "경고", "번역할 스크립트가 없습니다.")
+            return
+
+        translate_api_key = APIKeyManager.load_translate_api_key()
+        if not translate_api_key:
+            QMessageBox.warning(self, "오류", "Google Translate API 키를 먼저 설정해주세요.")
+            return
+
+        self.translate_btn.setEnabled(False)
+        self.translate_status_label.setText("번역 중...")
+
+        try:
+            # Google Translate API로 번역
+            translated_text = self.translate_text(translate_api_key, original_text)
+
+            self.translated_script.setPlainText(translated_text)
+            self.translate_status_label.setText("✅ 번역 완료")
+            self.translate_status_label.setStyleSheet("QLabel { color: #2e7d32; font-size: 11px; }")
+
+        except Exception as e:
+            self.translate_status_label.setText("❌ 번역 실패")
+            self.translate_status_label.setStyleSheet("QLabel { color: #d32f2f; font-size: 11px; }")
+            QMessageBox.critical(self, "오류", f"번역 중 오류가 발생했습니다:\n{str(e)}")
+
+        finally:
+            self.translate_btn.setEnabled(True)
+
+    def translate_text(self, api_key: str, text: str) -> str:
+        """Google Translate API로 텍스트 번역"""
+        try:
+            import requests
+
+            url = "https://translation.googleapis.com/language/translate/v2"
+
+            params = {
+                'key': api_key,
+                'q': text,
+                'target': 'ko',
+                'source': 'auto'
+            }
+
+            response = requests.post(url, data=params)
+            response.raise_for_status()
+
+            result = response.json()
+
+            if 'data' in result and 'translations' in result['data']:
+                return result['data']['translations'][0]['translatedText']
+            else:
+                raise Exception("번역 응답 형식 오류")
+
+        except Exception as e:
+            # API 키가 없거나 오류가 있는 경우 임시 메시지 반환
+            return f"[번역 기능 테스트]\n\n원본 텍스트:\n{text[:200]}...\n\n※ 실제 Google Translate API 연동을 위해서는 유효한 API 키와 결제 설정이 필요합니다."
+
+    def export_script(self):
+        """스크립트 내보내기"""
+        original_text = self.original_script.toPlainText()
+        translated_text = self.translated_script.toPlainText()
+
+        if not original_text and not translated_text:
+            QMessageBox.warning(self, "경고", "내보낼 스크립트가 없습니다.")
+            return
+
+        from PySide6.QtWidgets import QFileDialog
+
+        file_path, _ = QFileDialog.getSaveFileName(
+            self, "스크립트 저장",
+            f"script_{self.video_id}.txt",
+            "Text Files (*.txt);;All Files (*)"
+        )
+
+        if file_path:
+            try:
+                with open(file_path, 'w', encoding='utf-8') as f:
+                    f.write(f"YouTube 스크립트 내보내기\n")
+                    f.write(f"영상 제목: {self.video_title}\n")
+                    f.write(f"영상 URL: {self.video_url}\n")
+                    f.write("=" * 50 + "\n\n")
+
+                    if original_text:
+                        f.write("원본 스크립트:\n")
+                        f.write(original_text)
+                        f.write("\n\n")
+
+                    if translated_text:
+                        f.write("번역된 스크립트:\n")
+                        f.write(translated_text)
+
+                QMessageBox.information(self, "완료", f"스크립트가 저장되었습니다:\n{file_path}")
+
+            except Exception as e:
+                QMessageBox.critical(self, "오류", f"파일 저장 중 오류가 발생했습니다:\n{str(e)}")
+
+class SubscriptionDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.subscriptions = []
+        self.init_ui()
+        self.load_saved_channel_url()
+        
+    def init_ui(self):
+        self.setWindowTitle('구독 채널 선택')
+        self.setGeometry(200, 200, 700, 600)
+        
+        layout = QVBoxLayout(self)
+        
+        # 상단 설명
+        info_label = QLabel("내 채널 URL을 입력하여 구독 채널 목록을 불러오세요")
+        info_label.setStyleSheet("QLabel { font-weight: bold; margin-bottom: 5px; }")
+        layout.addWidget(info_label)
+        
+        # 내 채널 URL 입력 영역
+        url_group = QGroupBox("내 채널 URL 입력")
+        url_layout = QVBoxLayout(url_group)
+        
+        # 도움말
+        help_text = QTextBrowser()
+        help_text.setMaximumHeight(80)
+        help_text.setHtml("""
+        <p><b>채널 URL 예시:</b></p>
+        <ul>
+        <li>https://www.youtube.com/channel/UC_x5XG1OV2P6uZZ5FSM9Ttw</li>
+        </ul>
+        """)
+        url_layout.addWidget(help_text)
+        
+        self.channel_url_input = QLineEdit()
+        self.channel_url_input.setPlaceholderText("내 채널의 URL을 입력하세요 (예: https://www.youtube.com/channel/UC_x5XG1OV2P6uZZ5FSM9Ttw)")
+        url_layout.addWidget(self.channel_url_input)
+        
+        # 구독 목록 불러오기 버튼
+        btn_layout = QHBoxLayout()
+        self.load_subscriptions_btn = QPushButton("구독 목록 불러오기")
+        self.load_subscriptions_btn.clicked.connect(self.load_subscriptions)
+        btn_layout.addWidget(self.load_subscriptions_btn)
+        
+        
+        url_layout.addLayout(btn_layout)
+        
+        layout.addWidget(url_group)
+        
+        # 구독 채널 목록 표시 영역
+        subscriptions_group = QGroupBox("구독 채널 목록")
+        subscriptions_layout = QVBoxLayout(subscriptions_group)
+        
+        # 스크롤 영역으로 채널 목록 표시
+        scroll_area = QScrollArea()
+        scroll_widget = QWidget()
+        self.subscriptions_layout = QVBoxLayout(scroll_widget)
+        
+        self.channel_checkboxes = []
+        
+        scroll_area.setWidget(scroll_widget)
+        scroll_area.setWidgetResizable(True)
+        subscriptions_layout.addWidget(scroll_area)
+        
+        # 전체 선택/해제 버튼
+        button_layout = QHBoxLayout()
+        self.select_all_btn = QPushButton("전체 선택")
+        self.select_all_btn.clicked.connect(self.select_all)
+        button_layout.addWidget(self.select_all_btn)
+        
+        self.deselect_all_btn = QPushButton("전체 해제")
+        self.deselect_all_btn.clicked.connect(self.deselect_all)
+        button_layout.addWidget(self.deselect_all_btn)
+        
+        button_layout.addStretch()
+        subscriptions_layout.addLayout(button_layout)
+        
+        layout.addWidget(subscriptions_group)
+        
+        # 하단 버튼
+        bottom_layout = QHBoxLayout()
+        
+        save_button = QPushButton("저장 후 확인")
+        save_button.clicked.connect(self.save_and_accept)
+        bottom_layout.addWidget(save_button)
+        
+        cancel_button = QPushButton("취소")
+        cancel_button.clicked.connect(self.reject)
+        bottom_layout.addWidget(cancel_button)
+        
+        layout.addLayout(bottom_layout)
+        
+        # 초기화 시 저장된 채널 ID로부터 자동으로 구독 목록 로드
+        QTimer.singleShot(100, self.load_channels_from_saved_ids)
+    
+    def save_and_accept(self):
+        """선택된 채널 ID들을 저장하고 다이얼로그를 닫기"""
+        selected_ids = self.get_selected_channel_ids()
+        if selected_ids:
+            try:
+                APIKeyManager.save_channel_ids(selected_ids)
+                QMessageBox.information(self, "저장 완료", f"{len(selected_ids)}개의 채널이 저장되었습니다.")
+                self.accept()
+            except Exception as e:
+                QMessageBox.critical(self, "저장 오류", f"채널 저장 중 오류가 발생했습니다:\n{str(e)}")
+        else:
+            QMessageBox.warning(self, "경고", "선택된 채널이 없습니다.")
+    
+    
+    def load_channels_from_saved_ids(self):
+        """저장된 채널 ID들로부터 자동으로 구독 목록 생성"""
+        try:
+            saved_ids = APIKeyManager.load_channel_ids()
+            if not saved_ids:
+                return
+            
+            api_key = APIKeyManager.load_api_key()
+            if not api_key:
+                return
+            
+            analyzer = YouTubeAnalyzer(api_key)
+            channels_info = analyzer.get_channels_info_by_ids(saved_ids)
+            
+            # 구독 목록 초기화 및 생성
+            self.subscriptions = []
+            for channel in channels_info:
+                self.subscriptions.append({
+                    'channel_id': channel['channel_id'],
+                    'channel_title': channel['channel_title'],
+                    'description': channel.get('description', ''),
+                    'thumbnail': channel.get('thumbnail', ''),
+                    'published_at': ''  # 직접 입력이므로 구독일은 없음
+                })
+            
+            self.update_subscriptions_list()
+            
+        except Exception as e:
+            # 오류 발생 시 무시 (사용자에게 별도 알림 없음)
+            pass
+    
+    def load_saved_channel_url(self):
+        """저장된 내 채널 URL 불러오기"""
+        try:
+            saved_url = APIKeyManager.load_my_channel_url()
+            if saved_url:
+                self.channel_url_input.setText(saved_url)
+                # 자동으로 구독 목록 불러오기
+                QTimer.singleShot(100, self.load_subscriptions)
+        except Exception:
+            pass
+    
+    def load_subscriptions(self):
+        """내 채널의 구독 목록 불러오기 또는 채널 ID 직접 입력 모드로 전환"""
+        channel_url = self.channel_url_input.text().strip()
+        
+        if not channel_url:
+            QMessageBox.warning(self, "경고", "내 채널 URL을 입력해주세요.")
+            return
+        
+        try:
+            api_key = APIKeyManager.load_api_key()
+            if not api_key:
+                QMessageBox.warning(self, "경고", "먼저 YouTube API 키를 설정해주세요.")
+                return
+            
+            self.load_subscriptions_btn.setEnabled(False)
+            self.load_subscriptions_btn.setText("불러오는 중...")
+            
+            # 이전 subscriptions 초기화로 다른 채널 링크 혼입 방지
+            self.subscriptions = []
+            
+            analyzer = YouTubeAnalyzer(api_key)
+            self.subscriptions = analyzer.get_channel_subscriptions(channel_url)
+            
+            # 내 채널 URL 저장 (최초 입력시)
+            APIKeyManager.save_my_channel_url(channel_url)
+            
+            self.update_subscriptions_list()
+            
+        except Exception as e:
+            error_msg = str(e)
+            
+            # 구독 목록이 비공개인 경우 안내 메시지
+            if "비공개" in error_msg or "접근 권한" in error_msg or "forbidden" in error_msg.lower():
+                QMessageBox.information(
+                    self, 
+                    "구독 목록 접근 불가", 
+                    "구독 목록이 비공개로 설정되어 있습니다.\n\n"
+                    "YouTube에서 구독 목록을 공개로 설정하려면:\n\n"
+                    "1. YouTube → 설정 → 개인정보 보호\n"
+                    "2. '구독' 항목을 '공개'로 설정\n"
+                    "3. 다시 시도해보세요\n\n"
+                    "또는 관심 채널의 ID를 직접 저장하여 사용할 수 있습니다."
+                )
+            else:
+                QMessageBox.critical(self, "오류", f"구독 목록을 불러오는 중 오류가 발생했습니다:\n{error_msg}")
+        finally:
+            self.load_subscriptions_btn.setEnabled(True)
+            self.load_subscriptions_btn.setText("구독 목록 불러오기")
+    
+    def update_subscriptions_list(self):
+        """구독 채널 목록 UI 업데이트"""
+        # 기존 체크박스 제거
+        for checkbox in self.channel_checkboxes:
+            checkbox.deleteLater()
+        self.channel_checkboxes.clear()
+        
+        if not self.subscriptions:
+            no_subscriptions_label = QLabel("구독 중인 채널이 없거나 구독 목록이 비공개입니다.")
+            no_subscriptions_label.setStyleSheet("QLabel { color: #666; font-style: italic; }")
+            self.subscriptions_layout.addWidget(no_subscriptions_label)
+            return
+        
+        # 저장된 채널 ID 목록 가져오기
+        saved_channel_ids = APIKeyManager.load_channel_ids()
+        
+        # 새 체크박스 생성
+        for subscription in self.subscriptions:
+            checkbox = QCheckBox()
+            checkbox.setText(f"{subscription['channel_title']}")
+            
+            # 저장된 채널만 체크, 없으면 모두 체크
+            if saved_channel_ids:
+                checkbox.setChecked(subscription['channel_id'] in saved_channel_ids)
+            else:
+                checkbox.setChecked(True)  # 최초 로딩 시에만 전체 체크
+                
+            checkbox.setToolTip(f"채널 ID: {subscription['channel_id']}\n{subscription.get('description', '')}")
+            
+            # 채널 정보를 체크박스에 저장
+            checkbox.subscription_data = subscription
+            
+            self.channel_checkboxes.append(checkbox)
+            self.subscriptions_layout.addWidget(checkbox)
+    
+    def select_all(self):
+        """전체 선택"""
+        for checkbox in self.channel_checkboxes:
+            checkbox.setChecked(True)
+    
+    def deselect_all(self):
+        """전체 해제"""
+        for checkbox in self.channel_checkboxes:
+            checkbox.setChecked(False)
+    
+    def get_selected_channel_ids(self):
+        """선택된 채널 ID 목록 반환"""
+        selected_ids = []
+        for checkbox in self.channel_checkboxes:
+            if checkbox.isChecked():
+                selected_ids.append(checkbox.subscription_data['channel_id'])
+        return selected_ids
+    
+    def get_selected_subscriptions_info(self):
+        """선택된 구독 채널 정보 목록 반환"""
+        selected_subscriptions = []
+        for checkbox in self.channel_checkboxes:
+            if checkbox.isChecked():
+                selected_subscriptions.append(checkbox.subscription_data)
+        return selected_subscriptions
+    
+    def save_and_accept(self):
+        """선택된 채널 ID들을 저장하고 대화상자 닫기"""
+        if not self.subscriptions:
+            QMessageBox.warning(self, "경고", "먼저 '구독 목록 불러오기' 버튼을 눌러주세요.")
+            return
+            
+        selected_ids = self.get_selected_channel_ids()
+        if not selected_ids:
+            QMessageBox.warning(self, "경고", "최소 하나의 구독 채널을 선택해주세요.")
+            return
+        
+        # 채널 ID 목록 저장
+        if APIKeyManager.save_channel_ids(selected_ids):
+            self.accept()
+        else:
+            QMessageBox.critical(self, "오류", "구독 채널 정보 저장에 실패했습니다.")
+
+class AnalysisWorker(QThread):
+    progress_updated = Signal(int)
+    result_ready = Signal(list)
+    error_occurred = Signal(str)
+    
+    def __init__(self, api_key: str, keyword: str, settings: Dict, selected_channel_ids: List[str] = None, is_subscription_search: bool = False):
+        super().__init__()
+        self.api_key = api_key
+        self.keyword = keyword
+        self.settings = settings
+        self.selected_channel_ids = selected_channel_ids or []
+        self.is_subscription_search = is_subscription_search
+        self.is_cancelled = False
+    
+    def run(self):
+        try:
+            analyzer = YouTubeAnalyzer(self.api_key)
+            self.progress_updated.emit(10)
+            
+            if self.is_cancelled:
+                return
+            
+            published_after = datetime.now() - timedelta(days=self.settings['days_range'])
+            
+            self.progress_updated.emit(30)
+            
+            # 구독 채널 모드인지 확인
+            if self.is_subscription_search and self.selected_channel_ids:
+                # 구독 채널에서 키워드 무관 인기 영상 검색
+                results = analyzer.search_videos_from_subscribed_channels(
+                    subscribed_channel_ids=self.selected_channel_ids,
+                    max_results=self.settings['max_results'],
+                    region_code=self.settings['region_code'],
+                    language=self.settings['language'],
+                    published_after=published_after
+                )
+            elif self.selected_channel_ids:
+                # 선택된 채널에서 키워드 검색
+                results = analyzer.search_videos_by_channels(
+                    keyword=self.keyword,
+                    channel_ids=self.selected_channel_ids,
+                    max_results=self.settings['max_results'],
+                    region_code=self.settings['region_code'],
+                    language=self.settings['language'],
+                    published_after=published_after
+                )
+            else:
+                # 일반 검색
+                results = analyzer.search_videos(
+                    keyword=self.keyword,
+                    max_results=self.settings['max_results'],
+                    region_code=self.settings['region_code'],
+                    language=self.settings['language'],
+                    published_after=published_after
+                )
+            
+            if self.is_cancelled:
+                return
+            
+            self.progress_updated.emit(80)
+            
+            # 필터링 적용
+            filtered_results = []
+            for r in results:
+                # 기본 필터 (조회수, 시간당 조회수)
+                if (r['view_count'] >= self.settings['min_views'] 
+                    and r['hourly_views'] >= self.settings['min_hourly_views']):
+                    
+                    # 영상 형태 필터
+                    is_short = r.get('is_short', False)
+                    include_video = False
+                    
+                    # 쇼츠 체크
+                    if self.settings.get('include_shorts', True) and is_short:
+                        include_video = True
+                    
+                    # 롱폼 체크 (쇼츠가 아닌 영상)
+                    if self.settings.get('include_longform', True) and not is_short:
+                        include_video = True
+                    
+                    if include_video:
+                        filtered_results.append(r)
+            
+            self.progress_updated.emit(100)
+            self.result_ready.emit(filtered_results)
+            
+        except Exception as e:
+            self.error_occurred.emit(str(e))
+    
+    def cancel(self):
+        self.is_cancelled = True
+
+class YouTubeHotFinder(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.settings = QSettings('YouTubeHotFinder', 'Settings')
+        self.results = []
+        self.worker = None
+        self.thumbnail_tooltip = ThumbnailTooltip()
+        self.tooltip_timer = QTimer()
+        self.tooltip_timer.setSingleShot(True)
+        self.tooltip_timer.timeout.connect(self.hide_thumbnail_tooltip)
+        self.subscriptions = []  # 구독 채널 목록
+        self.selected_channel_ids = []  # 선택된 채널 ID 목록
+        self.init_ui()
+        self.load_settings()
+        
+    def init_ui(self):
+        self.setWindowTitle('시돈띵의 YouTube Hot Finder')
+        self.setGeometry(100, 100, 1400, 800)
+        
+        # 파비콘 설정 (PyInstaller 환경 고려)
+        icon_path = 'android-icon-48x48.png'
+        if hasattr(sys, '_MEIPASS'):
+            icon_path = os.path.join(sys._MEIPASS, 'android-icon-48x48.png')
+        if os.path.exists(icon_path):
+            self.setWindowIcon(QIcon(icon_path))
+        
+        central_widget = QWidget()
+        self.setCentralWidget(central_widget)
+        
+        layout = QVBoxLayout(central_widget)
+        
+        # 로고 및 제목 영역
+        header_layout = QHBoxLayout()
+        
+        # 로고 추가 (PyInstaller 환경 고려)
+        logo_path = 'white@2x.png'
+        if hasattr(sys, '_MEIPASS'):
+            logo_path = os.path.join(sys._MEIPASS, 'white@2x.png')
+        if os.path.exists(logo_path):
+            logo_label = QLabel()
+            logo_pixmap = QPixmap(logo_path)
+            logo_label.setPixmap(logo_pixmap.scaled(64, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            header_layout.addWidget(logo_label)
+        
+        # 제목
+        title_label = QLabel("시돈띵의 YouTube Hot Finder")
+        title_font = QFont()
+        title_font.setPointSize(18)
+        title_font.setBold(True)
+        title_label.setFont(title_font)
+        header_layout.addWidget(title_label)
+        
+        header_layout.addStretch()
+        layout.addLayout(header_layout)
+        
+        # 상단 설정 패널
+        settings_splitter = QSplitter(Qt.Horizontal)
+        
+        # 좌측 설정 패널
+        left_group = QGroupBox("검색 설정")
+        left_layout = QVBoxLayout(left_group)
+        
+        # 채널 랭크명
+        left_layout.addWidget(QLabel("채널 카테고리:"))
+        self.category_combo = QComboBox()
+        self.category_combo.addItems([
+            "전체", "음악", "게임", "교육", "엔터테인먼트", 
+            "스포츠", "과학기술", "뉴스", "요리", "여행", "구독채널"
+        ])
+        left_layout.addWidget(self.category_combo)
+        
+        # 최근 게시글 조회 범위
+        left_layout.addWidget(QLabel("최대 검색 결과 수:"))
+        self.max_results_spin = QSpinBox()
+        self.max_results_spin.setRange(1, 50)
+        self.max_results_spin.setValue(10)
+        left_layout.addWidget(self.max_results_spin)
+        
+        # 게시된 지난 경과 수
+        left_layout.addWidget(QLabel("검색 기간 (일):"))
+        self.days_range_spin = QSpinBox()
+        self.days_range_spin.setRange(1, 60)
+        self.days_range_spin.setValue(10)
+        left_layout.addWidget(self.days_range_spin)
+        
+        # 최소 시간당 조회수
+        left_layout.addWidget(QLabel("최소 시간당 조회수:"))
+        self.min_hourly_views_spin = QDoubleSpinBox()
+        self.min_hourly_views_spin.setRange(0, 100000)
+        self.min_hourly_views_spin.setValue(600.0)
+        left_layout.addWidget(self.min_hourly_views_spin)
+        
+        # API 잔여량 표시
+        left_layout.addWidget(QLabel("API 잔여량:"))
+        self.api_quota_label = QLabel("확인 중...")
+        self.api_quota_label.setStyleSheet("QLabel { color: #666; font-size: 11px; }")
+        left_layout.addWidget(self.api_quota_label)
+        
+        # API 잔여량 새로고침 버튼
+        self.refresh_quota_btn = QPushButton("잔여량 새로고침")
+        self.refresh_quota_btn.clicked.connect(self.refresh_api_quota)
+        self.refresh_quota_btn.setMaximumWidth(120)
+        left_layout.addWidget(self.refresh_quota_btn)
+        
+        # 영상 형태 필터
+        left_layout.addWidget(QLabel("영상 형태:"))
+        self.longform_checkbox = QCheckBox("롱폼")
+        self.longform_checkbox.setChecked(True)
+        left_layout.addWidget(self.longform_checkbox)
+        
+        self.shorts_checkbox = QCheckBox("쇼츠")
+        self.shorts_checkbox.setChecked(True)
+        left_layout.addWidget(self.shorts_checkbox)
+        
+        settings_splitter.addWidget(left_group)
+        
+        # 우측 설정 패널
+        right_group = QGroupBox("키워드 설정")
+        right_layout = QVBoxLayout(right_group)
+        
+        # 키워드 입력
+        right_layout.addWidget(QLabel("검색 키워드:"))
+        self.keyword_input = QLineEdit()
+        self.keyword_input.setPlaceholderText("분석할 키워드를 입력하세요")
+        right_layout.addWidget(self.keyword_input)
+        
+        # 국가 설정
+        right_layout.addWidget(QLabel("국가:"))
+        self.region_combo = QComboBox()
+        self.region_combo.addItems(["KR", "US", "JP", "GB", "DE", "FR"])
+        right_layout.addWidget(self.region_combo)
+        
+        # 언어 설정
+        right_layout.addWidget(QLabel("언어:"))
+        self.language_combo = QComboBox()
+        self.language_combo.addItems(["ko", "en", "ja", "zh", "de", "fr"])
+        right_layout.addWidget(self.language_combo)
+        
+        # 최소 조회수
+        right_layout.addWidget(QLabel("최소 조회수:"))
+        self.min_views_spin = QSpinBox()
+        self.min_views_spin.setRange(0, 10000000)
+        self.min_views_spin.setValue(20000)
+        right_layout.addWidget(self.min_views_spin)
+        
+        # 채널별 영상정보 보기
+        self.show_channel_info_check = QCheckBox("채널별 상세정보 표시")
+        right_layout.addWidget(self.show_channel_info_check)
+        
+        settings_splitter.addWidget(right_group)
+        
+        layout.addWidget(settings_splitter)
+        
+        # 컨트롤 버튼
+        button_layout = QHBoxLayout()
+        
+        self.search_btn = QPushButton("검색 시작")
+        self.search_btn.clicked.connect(self.start_search)
+        button_layout.addWidget(self.search_btn)
+        
+        self.stop_btn = QPushButton("중단")
+        self.stop_btn.clicked.connect(self.stop_search)
+        self.stop_btn.setEnabled(False)
+        button_layout.addWidget(self.stop_btn)
+        
+        self.save_settings_btn = QPushButton("설정 저장")
+        self.save_settings_btn.clicked.connect(self.save_settings)
+        button_layout.addWidget(self.save_settings_btn)
+        
+        self.reset_btn = QPushButton("초기화")
+        self.reset_btn.clicked.connect(self.reset_settings)
+        button_layout.addWidget(self.reset_btn)
+        
+        self.api_key_btn = QPushButton("API 키 설정")
+        self.api_key_btn.clicked.connect(self.setup_api_key)
+        button_layout.addWidget(self.api_key_btn)
+        
+        self.subscriptions_btn = QPushButton("구독 채널 선택")
+        self.subscriptions_btn.clicked.connect(self.show_subscriptions)
+        button_layout.addWidget(self.subscriptions_btn)
+        
+        layout.addLayout(button_layout)
+        
+        # 진행률 표시
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setVisible(False)
+        layout.addWidget(self.progress_bar)
+        
+        # 결과 테이블
+        self.create_results_table()
+        layout.addWidget(self.results_table)
+        
+        # 하단 컨트롤
+        bottom_layout = QHBoxLayout()
+        
+        self.export_excel_btn = QPushButton("Excel로 저장")
+        self.export_excel_btn.clicked.connect(self.export_to_excel)
+        bottom_layout.addWidget(self.export_excel_btn)
+        
+        self.export_csv_btn = QPushButton("CSV로 저장")
+        self.export_csv_btn.clicked.connect(self.export_to_csv)
+        bottom_layout.addWidget(self.export_csv_btn)
+        
+        # API 키 상태 표시
+        self.api_status_label = QLabel("API 키: 미설정")
+        bottom_layout.addWidget(self.api_status_label)
+        
+        layout.addLayout(bottom_layout)
+        
+        # 상태 표시
+        self.status_text = QTextEdit()
+        self.status_text.setMaximumHeight(100)
+        self.status_text.setPlaceholderText("분석 상태가 여기에 표시됩니다...")
+        layout.addWidget(self.status_text)
+    
+    def create_results_table(self):
+        self.results_table = QTableWidget()
+        self.results_table.setColumnCount(10)
+        self.results_table.setHorizontalHeaderLabels([
+            "채널명", "제목", "업로드", "조회수", "시간당",
+            "구독자수", "좋아요/구독자수", "영상링크", "채널링크", "스크립트 편집"
+        ])
+        
+        # 헤더 설정
+        header = self.results_table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.Interactive)
+        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)  # 채널명
+        
+        # 제목 컬럼 크기 제한 (윈도우 폭의 50% 이하)
+        window_width = 1400  # 윈도우 기본 폭
+        max_title_width = int(window_width * 0.5)
+        header.setSectionResizeMode(1, QHeaderView.Interactive)
+        header.resizeSection(1, min(300, max_title_width))  # 제목 컬럼 최대 크기 설정
+        
+        # 나머지 컬럼들 고정 크기
+        header.resizeSection(2, 120)  # 업로드
+        header.resizeSection(3, 100)  # 조회수
+        header.resizeSection(4, 80)   # 시간당
+        header.resizeSection(5, 100)  # 구독자수
+        header.resizeSection(6, 120)  # 좋아요/구독자수
+        header.resizeSection(7, 80)   # 영상링크
+        header.resizeSection(8, 80)   # 채널링크
+        header.resizeSection(9, 100)  # 스크립트 편집
+        
+        # 수평 스크롤바 활성화
+        self.results_table.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        
+        # 정렬 비활성화 (커스텀 정렬 사용)
+        self.results_table.setSortingEnabled(False)
+        self.results_table.setAlternatingRowColors(True)
+        self.results_table.setSelectionBehavior(QTableWidget.SelectRows)
+        
+        # 테이블 클릭 이벤트 연결
+        self.results_table.cellClicked.connect(self.on_table_cell_clicked)
+        self.results_table.cellEntered.connect(self.on_table_cell_entered)
+        self.results_table.setMouseTracking(True)
+        
+        # 마우스 이벤트 오버라이드를 위한 이벤트 필터 설치
+        self.results_table.installEventFilter(self)
+        
+        # 헤더 클릭 이벤트 연결 (커스텀 정렬용)
+        header.sectionClicked.connect(self.sort_table_column)
+    
+    
+    def setup_api_key(self):
+        """API 키 설정 다이얼로그 열기"""
+        dialog = APIKeyDialog(self)
+        if dialog.exec() == QDialog.Accepted:
+            # 화면에 난독화된 키 표시
+            youtube_key = APIKeyManager.load_api_key()
+            if youtube_key:
+                obfuscated = APIKeyManager.obfuscate_key_display(youtube_key)
+                self.api_status_label.setText(f"API 키: {obfuscated}")
+                self.add_status_message("API 키가 저장되었습니다.")
+                # API 할당량 새로고침
+                self.refresh_api_quota()
+    
+    def start_search(self):
+        # 로컬 파일에서 API 키 로드
+        api_key = APIKeyManager.load_api_key()
+        
+        # 레거시 지원: 기존 레지스트리 키가 있다면 마이그레이션
+        if not api_key:
+            legacy_encrypted = self.settings.value('api_key_encrypted', '')
+            legacy_plain = self.settings.value('api_key', '')
+            
+            if legacy_encrypted:
+                # 기존 암호화 키 복호화 시도
+                try:
+                    machine_key = hashlib.sha256(f"{os.getlogin()}{os.environ.get('COMPUTERNAME', '')}".encode()).digest()[:32]
+                    fernet_key = base64.urlsafe_b64encode(machine_key)
+                    fernet = Fernet(fernet_key)
+                    encrypted_bytes = base64.b64decode(legacy_encrypted.encode())
+                    api_key = fernet.decrypt(encrypted_bytes).decode()
+                except:
+                    pass
+            elif legacy_plain:
+                api_key = legacy_plain
+            
+            # 마이그레이션 후 레거시 키 정리
+            if api_key:
+                if APIKeyManager.save_api_key(api_key):
+                    self.settings.remove('api_key_encrypted')
+                    self.settings.remove('api_key')
+                    self.add_status_message("API 키가 로컬 파일로 마이그레이션되었습니다.")
+        
+        if not api_key:
+            QMessageBox.warning(self, "경고", "먼저 YouTube API 키를 설정해주세요.")
+            return
+        
+        keyword = self.keyword_input.text().strip()
+        if not keyword:
+            QMessageBox.warning(self, "경고", "검색할 키워드를 입력해주세요.")
+            return
+        
+        # UI 상태 변경
+        self.search_btn.setEnabled(False)
+        self.stop_btn.setEnabled(True)
+        self.progress_bar.setVisible(True)
+        self.progress_bar.setValue(0)
+        
+        # 검색 설정 수집
+        search_settings = {
+            'max_results': self.max_results_spin.value(),
+            'days_range': self.days_range_spin.value(),
+            'min_hourly_views': self.min_hourly_views_spin.value(),
+            'min_views': self.min_views_spin.value(),
+            'region_code': self.region_combo.currentText(),
+            'language': self.language_combo.currentText(),
+            'include_longform': self.longform_checkbox.isChecked(),
+            'include_shorts': self.shorts_checkbox.isChecked(),
+        }
+        
+        # 선택된 구독 채널 확인 및 구독채널 모드 처리
+        selected_channels = []
+        is_subscription_search = False
+        
+        if self.category_combo.currentText() == "구독채널":
+            if not self.selected_channel_ids:
+                QMessageBox.warning(self, "경고", "먼저 '구독 채널 선택' 버튼을 눌러 구독 채널을 선택해주세요.")
+                self.search_btn.setEnabled(True)
+                self.stop_btn.setEnabled(False)
+                self.progress_bar.setVisible(False)
+                return
+            
+            selected_channels = self.selected_channel_ids
+            is_subscription_search = True
+            
+            # 구독채널 모드 경고 메시지
+            self.add_status_message("⚠️ 구독채널 선택 시 키워드와 무관하게 검색됩니다.")
+            self.add_status_message(f"구독채널 {len(selected_channels)}개에서 인기 영상을 검색합니다...")
+        else:
+            self.add_status_message(f"'{keyword}' 키워드로 분석을 시작합니다...")
+        
+        # 워커 스레드 시작
+        self.worker = AnalysisWorker(api_key, keyword, search_settings, selected_channels, is_subscription_search)
+        self.worker.progress_updated.connect(self.progress_bar.setValue)
+        self.worker.result_ready.connect(self.handle_results)
+        self.worker.error_occurred.connect(self.handle_error)
+        self.worker.start()
+    
+    def stop_search(self):
+        if self.worker:
+            self.worker.cancel()
+            self.worker.wait()
+        
+        self.search_btn.setEnabled(True)
+        self.stop_btn.setEnabled(False)
+        self.progress_bar.setVisible(False)
+        self.add_status_message("검색이 중단되었습니다.")
+    
+    def handle_results(self, results):
+        self.results = results
+        self.populate_table(results)
+        
+        self.search_btn.setEnabled(True)
+        self.stop_btn.setEnabled(False)
+        self.progress_bar.setVisible(False)
+        
+        self.add_status_message(f"분석 완료: {len(results)}개의 영상을 찾았습니다.")
+    
+    def handle_error(self, error_message):
+        self.search_btn.setEnabled(True)
+        self.stop_btn.setEnabled(False)
+        self.progress_bar.setVisible(False)
+        
+        # API 할당량 초과 오류인지 확인
+        error_lower = error_message.lower()
+        if ('quotaexceeded' in error_lower or 'quota' in error_lower) and '403' in error_message:
+            # 친절한 API 할당량 초과 메시지 표시
+            msg_box = QMessageBox(self)
+            msg_box.setIcon(QMessageBox.Warning)
+            msg_box.setWindowTitle("YouTube API 할당량 초과")
+            msg_box.setText("YouTube API 일일 할당량을 모두 사용했습니다! 😅")
+            msg_box.setInformativeText(
+                "🕐 할당량은 매일 오전 9시(한국 시간, PDT 기준 자정)에 초기화됩니다.\n"
+                "⏰ 내일 다시 이용해 주세요!\n\n"
+                "💡 팁: Google Cloud Console에서 프로젝트의 할당량을 늘릴 수 있습니다.\n"
+                "   (YouTube Data API v3 → 할당량 → 일일 할당량 증가 요청)"
+            )
+            msg_box.setStandardButtons(QMessageBox.Ok)
+            msg_box.exec()
+            
+            self.add_status_message("⚠️ API 할당량 초과 - 내일 다시 이용 가능")
+        else:
+            # 일반 오류 메시지
+            QMessageBox.critical(self, "오류", f"분석 중 오류가 발생했습니다:\n{error_message}")
+            self.add_status_message(f"오류: {error_message}")
+    
+    def populate_table(self, results):
+        self.results_table.setRowCount(len(results))
+        
+        for row, result in enumerate(results):
+            # 안전한 값 처리
+            channel_name = result.get('channel_name', 'N/A')
+            title = result.get('title', 'N/A')
+            upload_date = result.get('upload_date', 'N/A')
+            view_count = result.get('view_count', 0)
+            hourly_views = result.get('hourly_views', 0)
+            subscriber_count = result.get('subscriber_count', 0)
+            like_subscriber_ratio = result.get('like_subscriber_ratio', 0)
+            
+            self.results_table.setItem(row, 0, QTableWidgetItem(channel_name))
+            self.results_table.setItem(row, 1, QTableWidgetItem(title))
+            self.results_table.setItem(row, 2, QTableWidgetItem(upload_date))
+            
+            self.results_table.setItem(row, 3, QTableWidgetItem(f"{view_count:,}"))
+            self.results_table.setItem(row, 4, QTableWidgetItem(f"{hourly_views:,.1f}"))
+            self.results_table.setItem(row, 5, QTableWidgetItem(f"{subscriber_count:,}"))
+            
+            # 구독자수가 0인 경우 처리
+            if subscriber_count > 0:
+                ratio_text = f"{like_subscriber_ratio:.2f}%"
+            else:
+                ratio_text = "N/A"
+            self.results_table.setItem(row, 6, QTableWidgetItem(ratio_text))
+            
+            # 영상링크 - 클릭 가능하도록 설정
+            video_url = result.get('video_url', '')
+            if video_url:
+                video_link_item = QTableWidgetItem("🎬 영상보기")
+                video_link_item.setData(Qt.UserRole, video_url)
+                video_link_item.setForeground(QColor(0, 100, 255))
+                video_link_item.setToolTip(video_url)
+            else:
+                video_link_item = QTableWidgetItem("N/A")
+            self.results_table.setItem(row, 7, video_link_item)
+            
+            # 채널링크 - 클릭 가능하도록 설정
+            channel_url = result.get('channel_url', '')
+            if channel_url:
+                channel_link_item = QTableWidgetItem("📺 채널보기")
+                channel_link_item.setData(Qt.UserRole, channel_url)
+                channel_link_item.setForeground(QColor(0, 100, 255))
+                channel_link_item.setToolTip(channel_url)
+            else:
+                channel_link_item = QTableWidgetItem("N/A")
+            self.results_table.setItem(row, 8, channel_link_item)
+
+            # 스크립트 편집 버튼
+            script_edit_item = QTableWidgetItem("📝 편집")
+            script_edit_item.setData(Qt.UserRole, result.get('video_url', ''))
+            script_edit_item.setForeground(QColor(0, 150, 0))
+            script_edit_item.setToolTip("스크립트 편집하기")
+            self.results_table.setItem(row, 9, script_edit_item)
+        
+        # 컬럼 크기가 저장되어 있지 않은 경우에만 자동 크기 조정
+        if not hasattr(self, 'column_widths'):
+            self.results_table.resizeColumnsToContents()
+            # 제목 컬럼 최대 크기 제한
+            try:
+                max_title_width = int(self.width() * 0.5) if hasattr(self, 'width') else 700
+                if self.results_table.columnWidth(1) > max_title_width:
+                    self.results_table.setColumnWidth(1, int(max_title_width))
+            except (ValueError, TypeError):
+                pass
+    
+    def export_to_excel(self):
+        if not self.results:
+            QMessageBox.warning(self, "경고", "내보낼 데이터가 없습니다.")
+            return
+        
+        file_path, _ = QFileDialog.getSaveFileName(
+            self, "Excel 파일로 저장", 
+            f"youtube_analysis_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
+            "Excel Files (*.xlsx)"
+        )
+        
+        if file_path:
+            try:
+                # 검색결과와 동일한 형태로 데이터 구성
+                export_data = []
+                for result in self.results:
+                    # 구독자수가 0인 경우 처리
+                    subscriber_count = result.get('subscriber_count', 0)
+                    like_subscriber_ratio = result.get('like_subscriber_ratio', 0)
+                    if subscriber_count > 0:
+                        ratio_text = f"{like_subscriber_ratio:.2f}%"
+                    else:
+                        ratio_text = "N/A"
+                    
+                    export_data.append({
+                        '채널명': result.get('channel_name', 'N/A'),
+                        '제목': result.get('title', 'N/A'),
+                        '업로드': result.get('upload_date', 'N/A'),
+                        '조회수': f"{result.get('view_count', 0):,}",
+                        '시간당': f"{result.get('hourly_views', 0):,.1f}",
+                        '구독자수': f"{subscriber_count:,}",
+                        '좋아요/구독자수': ratio_text,
+                        '영상링크': result.get('video_url', ''),
+                        '채널링크': result.get('channel_url', '')
+                    })
+                
+                df = pd.DataFrame(export_data)
+                df.to_excel(file_path, index=False, engine='openpyxl')
+                self.add_status_message(f"Excel 파일이 저장되었습니다: {file_path}")
+            except Exception as e:
+                QMessageBox.critical(self, "오류", f"Excel 저장 중 오류가 발생했습니다:\n{e}")
+    
+    def export_to_csv(self):
+        if not self.results:
+            QMessageBox.warning(self, "경고", "내보낼 데이터가 없습니다.")
+            return
+        
+        file_path, _ = QFileDialog.getSaveFileName(
+            self, "CSV 파일로 저장", 
+            f"youtube_analysis_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
+            "CSV Files (*.csv)"
+        )
+        
+        if file_path:
+            try:
+                # 검색결과와 동일한 형태로 데이터 구성
+                export_data = []
+                for result in self.results:
+                    # 구독자수가 0인 경우 처리
+                    subscriber_count = result.get('subscriber_count', 0)
+                    like_subscriber_ratio = result.get('like_subscriber_ratio', 0)
+                    if subscriber_count > 0:
+                        ratio_text = f"{like_subscriber_ratio:.2f}%"
+                    else:
+                        ratio_text = "N/A"
+                    
+                    export_data.append({
+                        '채널명': result.get('channel_name', 'N/A'),
+                        '제목': result.get('title', 'N/A'),
+                        '업로드': result.get('upload_date', 'N/A'),
+                        '조회수': f"{result.get('view_count', 0):,}",
+                        '시간당': f"{result.get('hourly_views', 0):,.1f}",
+                        '구독자수': f"{subscriber_count:,}",
+                        '좋아요/구독자수': ratio_text,
+                        '영상링크': result.get('video_url', ''),
+                        '채널링크': result.get('channel_url', '')
+                    })
+                
+                df = pd.DataFrame(export_data)
+                df.to_csv(file_path, index=False, encoding='utf-8-sig')
+                self.add_status_message(f"CSV 파일이 저장되었습니다: {file_path}")
+            except Exception as e:
+                QMessageBox.critical(self, "오류", f"CSV 저장 중 오류가 발생했습니다:\n{e}")
+    
+    def save_settings(self):
+        self.settings.setValue('keyword', self.keyword_input.text())
+        self.settings.setValue('category', self.category_combo.currentText())
+        self.settings.setValue('max_results', self.max_results_spin.value())
+        self.settings.setValue('days_range', self.days_range_spin.value())
+        self.settings.setValue('min_hourly_views', self.min_hourly_views_spin.value())
+        self.settings.setValue('min_views', self.min_views_spin.value())
+        self.settings.setValue('region_code', self.region_combo.currentText())
+        self.settings.setValue('language', self.language_combo.currentText())
+        self.settings.setValue('show_channel_info', self.show_channel_info_check.isChecked())
+        
+        # 컬럼 크기 저장
+        self.save_column_widths()
+        if hasattr(self, 'column_widths'):
+            self.settings.setValue('column_widths', self.column_widths)
+        
+        self.add_status_message("설정이 저장되었습니다.")
+    
+    def load_settings(self):
+        self.keyword_input.setText(self.settings.value('keyword', ''))
+        
+        category = self.settings.value('category', '전체')
+        index = self.category_combo.findText(category)
+        if index >= 0:
+            self.category_combo.setCurrentIndex(index)
+        
+        self.max_results_spin.setValue(int(self.settings.value('max_results', 10)))
+        self.days_range_spin.setValue(int(self.settings.value('days_range', 10)))
+        self.min_hourly_views_spin.setValue(float(self.settings.value('min_hourly_views', 600.0)))
+        self.min_views_spin.setValue(int(self.settings.value('min_views', 20000)))
+        
+        region = self.settings.value('region_code', 'KR')
+        index = self.region_combo.findText(region)
+        if index >= 0:
+            self.region_combo.setCurrentIndex(index)
+        
+        language = self.settings.value('language', 'ko')
+        index = self.language_combo.findText(language)
+        if index >= 0:
+            self.language_combo.setCurrentIndex(index)
+        
+        self.show_channel_info_check.setChecked(
+            self.settings.value('show_channel_info', False, type=bool)
+        )
+        
+        # API 키 상태 표시
+        api_key = APIKeyManager.load_api_key()
+        if api_key:
+            obfuscated = APIKeyManager.obfuscate_key_display(api_key)
+            self.api_status_label.setText(f"API 키: {obfuscated}")
+            # API 할당량 새로고침
+            QTimer.singleShot(500, self.refresh_api_quota)
+        else:
+            # 레거시 지원: 기존 레지스트리 키 확인
+            legacy_encrypted = self.settings.value('api_key_encrypted', '')
+            legacy_plain = self.settings.value('api_key', '')
+            
+            if legacy_encrypted or legacy_plain:
+                self.api_status_label.setText("API 키: 마이그레이션 필요")
+                self.api_quota_label.setText("검색 시 자동 마이그레이션됩니다")
+            else:
+                self.api_status_label.setText("API 키: 미설정")
+                self.api_quota_label.setText("API 키 설정 필요")
+        
+        # 저장된 채널 ID 로드
+        try:
+            saved_channel_ids = APIKeyManager.load_channel_ids()
+            if saved_channel_ids:
+                self.selected_channel_ids = saved_channel_ids
+                self.add_status_message(f"{len(saved_channel_ids)}개의 저장된 관심 채널이 로드되었습니다.")
+        except Exception:
+            pass
+        
+        # 저장된 컬럼 크기 불러오기
+        saved_widths = self.settings.value('column_widths', [])
+        if saved_widths and len(saved_widths) == self.results_table.columnCount():
+            try:
+                # 리스트 형태로 변환하여 안전하게 처리
+                self.column_widths = [int(w) for w in saved_widths if isinstance(w, (int, float, str)) and str(w).isdigit()]
+                if len(self.column_widths) == self.results_table.columnCount():
+                    self.restore_column_widths()
+            except (ValueError, TypeError):
+                pass  # 오류 발생시 기본 크기 사용
+    
+    def reset_settings(self):
+        self.keyword_input.clear()
+        self.category_combo.setCurrentIndex(0)
+        self.max_results_spin.setValue(10)
+        self.days_range_spin.setValue(10)
+        self.min_hourly_views_spin.setValue(600.0)
+        self.min_views_spin.setValue(20000)
+        self.region_combo.setCurrentIndex(0)
+        self.language_combo.setCurrentIndex(0)
+        self.show_channel_info_check.setChecked(False)
+        
+        self.add_status_message("설정이 초기화되었습니다.")
+    
+    def on_table_cell_clicked(self, row: int, column: int):
+        """테이블 셀 클릭 이벤트 처리"""
+        if column == 7:  # 영상링크 컬럼
+            item = self.results_table.item(row, column)
+            if item:
+                url = item.data(Qt.UserRole)  # UserRole에서 실제 URL 가져오기
+                if url and url.startswith('http'):
+                    QDesktopServices.openUrl(QUrl(url))
+                    self.add_status_message(f"영상을 브라우저에서 열었습니다")
+        elif column == 8:  # 채널링크 컬럼
+            item = self.results_table.item(row, column)
+            if item:
+                url = item.data(Qt.UserRole)  # UserRole에서 실제 URL 가져오기
+                if url and url.startswith('http'):
+                    QDesktopServices.openUrl(QUrl(url))
+                    self.add_status_message(f"채널을 브라우저에서 열었습니다")
+        elif column == 9:  # 스크립트 편집 컬럼
+            item = self.results_table.item(row, column)
+            if item:
+                video_url = item.data(Qt.UserRole)
+                if video_url and video_url.startswith('http'):
+                    self.open_script_editor(video_url, row)
+                    self.add_status_message(f"스크립트 편집 창을 열었습니다")
+
+    def open_script_editor(self, video_url: str, row: int):
+        """스크립트 편집 창 열기"""
+        try:
+            # 해당 행의 영상 제목 가져오기
+            video_title = ""
+            if row < len(self.results):
+                video_title = self.results[row].get('title', '')
+
+            # 스크립트 편집 다이얼로그 열기
+            dialog = ScriptEditorDialog(video_url, video_title, self)
+            dialog.show()  # 모달이 아닌 일반 창으로 열기
+
+        except Exception as e:
+            QMessageBox.critical(self, "오류", f"스크립트 편집 창을 여는 중 오류가 발생했습니다:\n{str(e)}")
+    
+    def save_column_widths(self):
+        """현재 컬럼 너비 저장"""
+        self.column_widths = []
+        for i in range(self.results_table.columnCount()):
+            self.column_widths.append(self.results_table.columnWidth(i))
+    
+    def restore_column_widths(self):
+        """저장된 컬럼 너비 복원"""
+        if hasattr(self, 'column_widths'):
+            for i, width in enumerate(self.column_widths):
+                if isinstance(width, (int, float)) and width > 0:
+                    self.results_table.setColumnWidth(i, int(width))
+    
+    def sort_table_column(self, column: int):
+        """컬럼별 커스텀 정렬"""
+        if not hasattr(self, 'results') or not self.results:
+            return
+        
+        # 현재 컬럼 크기 저장
+        self.save_column_widths()
+            
+        # 현재 정렬 방향 확인
+        current_order = getattr(self, f'_sort_order_{column}', Qt.AscendingOrder)
+        new_order = Qt.DescendingOrder if current_order == Qt.AscendingOrder else Qt.AscendingOrder
+        setattr(self, f'_sort_order_{column}', new_order)
+        
+        # 정렬 키 매핑
+        sort_keys = {
+            0: 'channel_name',
+            1: 'title', 
+            2: 'upload_date',
+            3: 'view_count',
+            4: 'hourly_views',
+            5: 'subscriber_count',
+            6: 'like_subscriber_ratio'
+        }
+        
+        if column in sort_keys:
+            sort_key = sort_keys[column]
+            
+            # 결과 데이터 정렬
+            try:
+                sorted_results = sorted(
+                    self.results, 
+                    key=lambda x: x.get(sort_key, 0) if isinstance(x.get(sort_key, 0), (int, float)) else 0,
+                    reverse=(new_order == Qt.DescendingOrder)
+                )
+                
+                # 테이블 업데이트
+                self.results = sorted_results
+                self.populate_table(sorted_results)
+                
+                # 컬럼 크기 복원
+                self.restore_column_widths()
+                
+                self.add_status_message(f"{self.results_table.horizontalHeaderItem(column).text()} 컬럼으로 정렬됨")
+                
+            except Exception as e:
+                self.add_status_message(f"정렬 오류: {str(e)}")
+    
+    def on_table_cell_entered(self, row: int, column: int):
+        """마우스가 셀 위로 올라갔을 때 커서 변경 및 썸네일 표시"""
+        if column in [7, 8, 9]:  # 링크 컬럼들 + 스크립트 편집 컬럼
+            self.results_table.setCursor(QCursor(Qt.PointingHandCursor))
+            
+            # 영상링크 컬럼(7)에서 썸네일 표시
+            if column == 7 and row < len(self.results):
+                thumbnail_url = self.results[row].get('thumbnail_url', '')
+                if thumbnail_url:
+                    cursor_pos = QCursor.pos()
+                    # 커서 오른쪽 아래에 툴팁 표시
+                    tooltip_pos = cursor_pos
+                    tooltip_pos.setX(tooltip_pos.x() + 20)
+                    tooltip_pos.setY(tooltip_pos.y() + 20)
+                    self.thumbnail_tooltip.show_thumbnail(thumbnail_url, tooltip_pos)
+                    # 3초 후 자동 숨김
+                    self.tooltip_timer.start(3000)
+        else:
+            self.results_table.setCursor(QCursor(Qt.ArrowCursor))
+            self.hide_thumbnail_tooltip()
+    
+    def hide_thumbnail_tooltip(self):
+        """썸네일 툴팁 숨기기"""
+        self.thumbnail_tooltip.hide()
+        self.tooltip_timer.stop()
+    
+    def eventFilter(self, obj, event):
+        """이벤트 필터로 마우스 이벤트 처리"""
+        if obj == self.results_table:
+            if event.type() == event.Type.Leave:
+                # 마우스가 테이블을 벗어나면 툴팁 숨기기
+                self.hide_thumbnail_tooltip()
+        return super().eventFilter(obj, event)
+    
+    def refresh_api_quota(self):
+        """API 할당량 새로고침"""
+        api_key = APIKeyManager.load_api_key()
+        
+        if not api_key:
+            self.api_quota_label.setText("API 키 설정 필요")
+            return
+        
+        try:
+            analyzer = YouTubeAnalyzer(api_key)
+            quota_info = analyzer.get_quota_usage()
+            
+            if quota_info['available']:
+                if quota_info['status'] == 'active':
+                    self.api_quota_label.setText("✅ API 사용 가능")
+                    self.api_quota_label.setStyleSheet("QLabel { color: #2e7d32; font-size: 11px; }")
+                else:
+                    self.api_quota_label.setText(f"⚠️ 상태: {quota_info['status']}")
+                    self.api_quota_label.setStyleSheet("QLabel { color: #f57c00; font-size: 11px; }")
+            else:
+                status = quota_info['status']
+                if status == 'quota_exceeded':
+                    self.api_quota_label.setText("❌ 할당량 초과")
+                elif status == 'invalid_key':
+                    self.api_quota_label.setText("❌ 잘못된 API 키")
+                elif status == 'unauthorized':
+                    self.api_quota_label.setText("❌ 인증 실패")
+                elif status == 'permission_denied':
+                    self.api_quota_label.setText("❌ 권한 없음")
+                elif status == 'bad_request':
+                    self.api_quota_label.setText("❌ 잘못된 요청")
+                elif status == 'connection_error':
+                    self.api_quota_label.setText("❌ 연결 오류")
+                else:
+                    self.api_quota_label.setText(f"❌ 오류: {status}")
+                self.api_quota_label.setStyleSheet("QLabel { color: #d32f2f; font-size: 11px; }")
+                
+        except Exception as e:
+            self.api_quota_label.setText(f"❌ 확인 실패: {str(e)[:20]}...")
+            self.api_quota_label.setStyleSheet("QLabel { color: #d32f2f; font-size: 11px; }")
+    
+    def show_subscriptions(self):
+        """구독 채널 선택 다이얼로그 열기"""
+        api_key = APIKeyManager.load_api_key()
+        
+        if not api_key:
+            QMessageBox.warning(self, "경고", "먼저 YouTube API 키를 설정해주세요.")
+            return
+        
+        try:
+            # 구독 채널 선택 다이얼로그 열기
+            dialog = SubscriptionDialog(self)
+            
+            if dialog.exec() == QDialog.Accepted:
+                # 새로운 구독 채널 선택 시에만 업데이트
+                new_selected_ids = dialog.get_selected_channel_ids()
+                selected_count = len(new_selected_ids)
+                
+                if selected_count > 0:
+                    # 구독 채널 ID만 업데이트하고 이전 검색 관련 ID는 유지하지 않음
+                    self.selected_channel_ids = new_selected_ids[:]
+                    self.add_status_message(f"{selected_count}개의 구독 채널이 선택되었습니다.")
+                    # 채널 카테고리를 "구독채널"로 자동 설정
+                    self.category_combo.setCurrentText("구독채널")
+                else:
+                    self.add_status_message("선택된 구독 채널이 없습니다.")
+                    self.selected_channel_ids = []
+            
+        except Exception as e:
+            QMessageBox.critical(self, "오류", f"구독 채널 설정 중 오류가 발생했습니다:\n{str(e)}")
+            self.add_status_message(f"구독 채널 설정 오류: {str(e)}")
+    
+    def add_status_message(self, message: str):
+        timestamp = datetime.now().strftime('%H:%M:%S')
+        self.status_text.append(f"[{timestamp}] {message}")
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName("시돈띵의 YouTube Hot Finder")
+    app.setOrganizationName("시돈띵")
+    
+    window = YouTubeHotFinder()
+    window.show()
+    
+    sys.exit(app.exec())
+
+if __name__ == "__main__":
+    main()
