@@ -1185,8 +1185,8 @@ class ScriptEditorDialog(QDialog):
                     result = f"=== {language} 자막 ===\n"
                     result += f"비디오 ID: {video_id}\n"
                     result += f"총 {len(full_text)}개 자막 세그먼트\n\n"
-                    # 텍스트를 공백으로 연결하여 자연스러운 문장 형태로 만듦
-                    result += " ".join(full_text)
+                    # 텍스트를 줄바꿈으로 연결하여 읽기 쉽게 만듦
+                    result += "\n".join(full_text)
                     return result
                 else:
                     return ""
@@ -1287,7 +1287,10 @@ class ScriptEditorDialog(QDialog):
             result = response.json()
 
             if 'data' in result and 'translations' in result['data']:
-                return result['data']['translations'][0]['translatedText']
+                translated_text = result['data']['translations'][0]['translatedText']
+                # 번역된 텍스트의 줄바꿈 처리
+                translated_text = translated_text.replace('. ', '.\n').replace('? ', '?\n').replace('! ', '!\n')
+                return translated_text
             else:
                 raise Exception(f"번역 응답 형식 오류: {result}")
 
@@ -1403,7 +1406,10 @@ class ScriptEditorDialog(QDialog):
                         if 'candidates' in result and len(result['candidates']) > 0:
                             candidate = result['candidates'][0]
                             if 'content' in candidate and 'parts' in candidate['content'] and len(candidate['content']['parts']) > 0:
-                                return candidate['content']['parts'][0]['text']
+                                generated_text = candidate['content']['parts'][0]['text']
+                                # 대본 텍스트의 줄바꿈 처리
+                                generated_text = generated_text.replace('. ', '.\n').replace('? ', '?\n').replace('! ', '!\n')
+                                return generated_text
                     else:
                         # 이 모델에서 실패했으면 다음 모델 시도
                         try:
@@ -1547,6 +1553,8 @@ class ScriptEditorDialog(QDialog):
                         result = response.json()
                         if 'candidates' in result and len(result['candidates']) > 0:
                             generated_text = result['candidates'][0]['content']['parts'][0]['text']
+                            # 대본 텍스트의 줄바꿈 처리
+                            generated_text = generated_text.replace('. ', '.\n').replace('? ', '?\n').replace('! ', '!\n')
                             return generated_text
                         else:
                             last_error = "응답에서 생성된 텍스트를 찾을 수 없습니다"
@@ -2401,6 +2409,27 @@ class YouTubeHotFinder(QMainWindow):
         
         self.search_btn = QPushButton("검색 시작")
         self.search_btn.clicked.connect(self.start_search)
+        self.search_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #2196F3;
+                color: white;
+                border: none;
+                border-radius: 5px;
+                padding: 8px 16px;
+                font-weight: bold;
+                font-size: 14px;
+            }
+            QPushButton:hover {
+                background-color: #1976D2;
+            }
+            QPushButton:pressed {
+                background-color: #0D47A1;
+            }
+            QPushButton:disabled {
+                background-color: #CCCCCC;
+                color: #666666;
+            }
+        """)
         button_layout.addWidget(self.search_btn)
         
         self.stop_btn = QPushButton("중단")
