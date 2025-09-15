@@ -2008,7 +2008,7 @@ class YouTubeHotFinder(QMainWindow):
         self.results_table = QTableWidget()
         self.results_table.setColumnCount(10)
         self.results_table.setHorizontalHeaderLabels([
-            "채널명", "제목", "업로드", "조회수", "시간당",
+            "채널명", "제목", "업로드", "조회수", "시간당조회수",
             "구독자수", "좋아요/구독자수", "영상링크", "채널링크", "스크립트 편집"
         ])
         
