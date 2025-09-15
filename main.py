@@ -970,13 +970,15 @@ class ScriptEditorDialog(QDialog):
         self.shorts_btn = QPushButton("🎬 쇼츠대본 생성")
         self.shorts_btn.clicked.connect(self.generate_shorts_script)
         self.shorts_btn.setEnabled(False)
-        self.longform_btn.setEnabled(False)
+        if hasattr(self, 'longform_btn'):
+            self.longform_btn.setEnabled(False)
         buttons_layout.addWidget(self.shorts_btn)
 
         # 롱폼 대본 생성 버튼
         self.longform_btn = QPushButton("🎬 롱폼대본 생성")
         self.longform_btn.clicked.connect(self.generate_longform_script)
-        self.longform_btn.setEnabled(False)
+        if hasattr(self, 'longform_btn'):
+            self.longform_btn.setEnabled(False)
         buttons_layout.addWidget(self.longform_btn)
 
         buttons_layout.addStretch()
@@ -1204,7 +1206,8 @@ class ScriptEditorDialog(QDialog):
 
             # 번역 완료 시 쇼츠 대본 생성 버튼 활성화
             self.shorts_btn.setEnabled(True)
-            self.longform_btn.setEnabled(True)
+            if hasattr(self, 'longform_btn'):
+                self.longform_btn.setEnabled(True)
             self.script_status_label.setText("쇼츠 대본 생성 준비 완료")
 
         except Exception as e:
@@ -1283,7 +1286,8 @@ class ScriptEditorDialog(QDialog):
             return
 
         self.shorts_btn.setEnabled(False)
-        self.longform_btn.setEnabled(False)
+        if hasattr(self, 'longform_btn'):
+            self.longform_btn.setEnabled(False)
         self.script_status_label.setText("쇼츠 대본 생성 중...")
 
         try:
@@ -1304,7 +1308,8 @@ class ScriptEditorDialog(QDialog):
 
         finally:
             self.shorts_btn.setEnabled(True)
-            self.longform_btn.setEnabled(True)
+            if hasattr(self, 'longform_btn'):
+                self.longform_btn.setEnabled(True)
 
     def generate_shorts_with_gemini(self, api_key: str, content: str) -> str:
         """Gemini API로 쇼츠 대본 생성"""
@@ -1440,7 +1445,8 @@ class ScriptEditorDialog(QDialog):
             return
 
         self.shorts_btn.setEnabled(False)
-        self.longform_btn.setEnabled(False)
+        if hasattr(self, 'longform_btn'):
+            self.longform_btn.setEnabled(False)
         self.script_status_label.setText("롱폼 대본 생성 중...")
 
         try:
@@ -1461,7 +1467,8 @@ class ScriptEditorDialog(QDialog):
 
         finally:
             self.shorts_btn.setEnabled(True)
-            self.longform_btn.setEnabled(True)
+            if hasattr(self, 'longform_btn'):
+                self.longform_btn.setEnabled(True)
 
     def generate_longform_with_gemini(self, api_key: str, content: str) -> str:
         """Gemini API로 롱폼 대본 생성"""
