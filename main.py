@@ -1270,6 +1270,10 @@ class ScriptEditorDialog(QDialog):
         try:
             import requests
 
+            # API 키가 비어있는지 확인
+            if not api_key or api_key.strip() == "":
+                return f"[쇼츠 대본 기능 테스트]\n\n원본 내용:\n{content[:200]}...\n\n※ 실제 Gemini API 연동을 위해서는 유효한 API 키가 필요합니다.\nGoogle AI Studio에서 무료 API 키를 발급받으세요."
+
             # 쇼츠 대본 생성 프롬프트
             shorts_guidelines = """
 유튜브 뉴스 쇼츠 제작 지침:
@@ -1321,57 +1325,73 @@ class ScriptEditorDialog(QDialog):
 위 지침을 정확히 따라 6단계 구성으로 흥미롭고 매력적인 쇼츠 대본을 작성해 주세요. 각 단계별로 명확히 구분하여 작성하고, 500자 내외로 완성해 주세요.
 """
 
-            url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-pro:generateContent"
+            # 무료 모델들을 순서대로 시도
+            models_to_try = [
+                "gemini-1.5-flash",  # 무료 모델
+                "gemini-1.5-flash-latest",  # 최신 무료 모델
+                "gemini-pro"  # 백업용
+            ]
 
-            headers = {
-                'Content-Type': 'application/json',
-            }
+            last_error = None
 
-            data = {
-                "contents": [
-                    {
-                        "parts": [
-                            {
-                                "text": prompt
-                            }
-                        ]
-                    }
-                ]
-            }
-
-            params = {'key': api_key}
-
-            response = requests.post(url, headers=headers, json=data, params=params)
-
-            if response.status_code != 200:
-                error_details = ""
+            for model in models_to_try:
                 try:
-                    error_data = response.json()
-                    if 'error' in error_data:
-                        error_details = f"\nAPI 오류: {error_data['error'].get('message', '알 수 없는 오류')}"
-                        error_code = error_data['error'].get('code', '')
-                        if error_code:
-                            error_details += f"\n오류 코드: {error_code}"
-                except:
-                    error_details = f"\nHTTP 오류 코드: {response.status_code}"
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
-                raise Exception(f"Gemini API 요청 실패{error_details}")
+                    headers = {
+                        'Content-Type': 'application/json',
+                    }
 
-            result = response.json()
+                    data = {
+                        "contents": [
+                            {
+                                "parts": [
+                                    {
+                                        "text": prompt
+                                    }
+                                ]
+                            }
+                        ],
+                        "generationConfig": {
+                            "temperature": 0.7,
+                            "maxOutputTokens": 1000,
+                            "topP": 0.8,
+                            "topK": 40
+                        }
+                    }
 
-            if 'candidates' in result and len(result['candidates']) > 0:
-                content = result['candidates'][0]['content']
-                if 'parts' in content and len(content['parts']) > 0:
-                    return content['parts'][0]['text']
-                else:
-                    raise Exception("Gemini API 응답에서 텍스트를 찾을 수 없습니다")
-            else:
-                raise Exception(f"Gemini API 응답 형식 오류: {result}")
+                    params = {'key': api_key}
+
+                    response = requests.post(url, headers=headers, json=data, params=params)
+
+                    if response.status_code == 200:
+                        result = response.json()
+
+                        if 'candidates' in result and len(result['candidates']) > 0:
+                            candidate = result['candidates'][0]
+                            if 'content' in candidate and 'parts' in candidate['content'] and len(candidate['content']['parts']) > 0:
+                                return candidate['content']['parts'][0]['text']
+                    else:
+                        # 이 모델에서 실패했으면 다음 모델 시도
+                        try:
+                            error_data = response.json()
+                            if 'error' in error_data:
+                                last_error = f"모델 {model}: {error_data['error'].get('message', '알 수 없는 오류')}"
+                        except:
+                            last_error = f"모델 {model}: HTTP {response.status_code}"
+                        continue
+
+                except Exception as e:
+                    last_error = f"모델 {model}: {str(e)}"
+                    continue
+
+            # 모든 모델 시도 실패
+            raise Exception(f"모든 Gemini 모델에서 실패했습니다.\n마지막 오류: {last_error}")
 
         except requests.exceptions.RequestException as e:
             raise Exception(f"네트워크 오류: {str(e)}")
         except Exception as e:
-            if "Gemini API" in str(e):
+            if "Gemini" in str(e) or "모델" in str(e):
                 raise e
             else:
                 raise Exception(f"쇼츠 대본 생성 중 오류 발생: {str(e)}")
