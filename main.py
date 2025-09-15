@@ -13,8 +13,8 @@ from PySide6.QtWidgets import (
     QFileDialog, QHeaderView, QTabWidget, QToolTip, QDialog, 
     QListWidget, QListWidgetItem, QScrollArea, QTextBrowser, QPlainTextEdit
 )
-from PySide6.QtCore import Qt, QThread, QTimer, Signal, QSettings, QUrl, QTimer
-from PySide6.QtGui import QIcon, QPixmap, QFont, QDesktopServices, QColor, QCursor
+from PySide6.QtCore import Qt, QThread, QTimer, Signal, QSettings, QUrl, QTimer, QPropertyAnimation, QEasingCurve
+from PySide6.QtGui import QIcon, QPixmap, QFont, QDesktopServices, QColor, QCursor, QPainter, QPen
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
 import pandas as pd
 from googleapiclient.discovery import build
@@ -62,6 +62,130 @@ class ThumbnailTooltip(QLabel):
         else:
             self.setText("썸네일 로드 실패")
         reply.deleteLater()
+
+class LoadingWidget(QWidget):
+    """회전하는 원형 로딩 애니메이션 위젯"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(100, 100)
+        self._rotation_angle = 0
+        self.animation = QPropertyAnimation(self, b"rotation_angle")
+        self.animation.setDuration(1000)  # 1초
+        self.animation.setStartValue(0)
+        self.animation.setEndValue(360)
+        self.animation.setLoopCount(-1)  # 무한 반복
+        self.animation.setEasingCurve(QEasingCurve.Linear)
+
+        # 반투명 배경
+        self.setStyleSheet("""
+            QWidget {
+                background-color: rgba(255, 255, 255, 200);
+                border-radius: 50px;
+            }
+        """)
+
+    def get_rotation_angle(self):
+        return self._rotation_angle
+
+    def set_rotation_angle(self, angle):
+        self._rotation_angle = angle
+        self.update()
+
+    rotation_angle = property(get_rotation_angle, set_rotation_angle)
+
+    def start_animation(self):
+        """애니메이션 시작"""
+        self.animation.start()
+        self.show()
+
+    def stop_animation(self):
+        """애니메이션 중지"""
+        self.animation.stop()
+        self.hide()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+
+        # 중심점
+        center_x = self.width() // 2
+        center_y = self.height() // 2
+
+        # 회전 설정
+        painter.translate(center_x, center_y)
+        painter.rotate(self._rotation_angle)
+
+        # 원형 로딩 바 그리기
+        pen = QPen(QColor(33, 150, 243), 6)  # 파란색 펜
+        pen.setCapStyle(Qt.RoundCap)
+        painter.setPen(pen)
+
+        # 부분 원호 그리기 (270도)
+        rect = (-30, -30, 60, 60)
+        painter.drawArc(*rect, 0, 270 * 16)  # 16분의 1도 단위
+
+        painter.end()
+
+class LoadingOverlay(QWidget):
+    """전체 화면을 덮는 로딩 오버레이"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setWindowFlags(Qt.FramelessWindowHint)
+
+        # 레이아웃 설정
+        layout = QVBoxLayout(self)
+        layout.setAlignment(Qt.AlignCenter)
+
+        # 로딩 위젯
+        self.loading_widget = LoadingWidget()
+        layout.addWidget(self.loading_widget, alignment=Qt.AlignCenter)
+
+        # 로딩 텍스트
+        self.loading_label = QLabel("처리 중...")
+        self.loading_label.setAlignment(Qt.AlignCenter)
+        self.loading_label.setStyleSheet("""
+            QLabel {
+                color: #2196F3;
+                font-size: 16px;
+                font-weight: bold;
+                background-color: rgba(255, 255, 255, 200);
+                padding: 10px;
+                border-radius: 5px;
+                margin-top: 10px;
+            }
+        """)
+        layout.addWidget(self.loading_label, alignment=Qt.AlignCenter)
+
+        # 반투명 배경
+        self.setStyleSheet("""
+            QWidget {
+                background-color: rgba(0, 0, 0, 100);
+            }
+        """)
+
+    def show_loading(self, message="처리 중..."):
+        """로딩 오버레이 표시"""
+        self.loading_label.setText(message)
+        if self.parent():
+            self.resize(self.parent().size())
+        self.loading_widget.start_animation()
+        self.show()
+        self.raise_()  # 맨 앞으로 가져오기
+
+    def hide_loading(self):
+        """로딩 오버레이 숨기기"""
+        self.loading_widget.stop_animation()
+        self.hide()
+
+    def resizeEvent(self, event):
+        """부모 위젯 크기 변경 시 오버레이도 함께 크기 조정"""
+        if self.parent():
+            self.resize(self.parent().size())
+        super().resizeEvent(event)
 
 class APIKeyManager:
     """API 키와 채널 ID 목록 암호화/복호화 관리 클래스 (윈도우 레지스트리 기반)"""
@@ -900,6 +1024,10 @@ class ScriptEditorDialog(QDialog):
         self.video_id = self.extract_video_id(video_url)
         self.init_ui()
 
+        # 로딩 오버레이 초기화
+        self.loading_overlay = LoadingOverlay(self)
+        self.loading_overlay.hide()
+
     def extract_video_id(self, video_url: str) -> str:
         """YouTube URL에서 비디오 ID 추출"""
         try:
@@ -1088,6 +1216,9 @@ class ScriptEditorDialog(QDialog):
             QMessageBox.warning(self, "오류", "올바른 YouTube URL이 아닙니다.\n\n지원하는 URL 형식:\n• https://www.youtube.com/watch?v=VIDEO_ID\n• https://youtu.be/VIDEO_ID")
             return
 
+        # 로딩 애니메이션 시작
+        self.loading_overlay.show_loading("자막 로드 중...")
+
         self.load_script_btn.setEnabled(False)
         self.script_status_label.setText("자막 검색 중...")
         self.script_status_label.setStyleSheet("QLabel { color: #666; font-size: 11px; }")
@@ -1138,6 +1269,8 @@ class ScriptEditorDialog(QDialog):
             QMessageBox.critical(self, "오류", f"자막 로드 중 오류가 발생했습니다:\n\n{str(e)}\n\n다시 시도해보세요.")
 
         finally:
+            # 로딩 애니메이션 중지
+            self.loading_overlay.hide_loading()
             self.load_script_btn.setEnabled(True)
 
     def fetch_video_captions(self, api_key: str, video_id: str) -> str:
@@ -1312,6 +1445,9 @@ class ScriptEditorDialog(QDialog):
             QMessageBox.warning(self, "오류", "Gemini API 키를 먼저 설정해주세요.")
             return
 
+        # 로딩 애니메이션 시작
+        self.loading_overlay.show_loading("쇼츠 대본 생성 중...")
+
         self.shorts_btn.setEnabled(False)
         if hasattr(self, 'longform_btn'):
             self.longform_btn.setEnabled(False)
@@ -1334,6 +1470,8 @@ class ScriptEditorDialog(QDialog):
             QMessageBox.critical(self, "오류", f"쇼츠 대본 생성 중 오류가 발생했습니다:\n{str(e)}")
 
         finally:
+            # 로딩 애니메이션 중지
+            self.loading_overlay.hide_loading()
             self.shorts_btn.setEnabled(True)
             if hasattr(self, 'longform_btn'):
                 self.longform_btn.setEnabled(True)
@@ -1474,6 +1612,9 @@ class ScriptEditorDialog(QDialog):
             QMessageBox.warning(self, "오류", "Gemini API 키를 먼저 설정해주세요.")
             return
 
+        # 로딩 애니메이션 시작
+        self.loading_overlay.show_loading("롱폼 대본 생성 중...")
+
         self.shorts_btn.setEnabled(False)
         if hasattr(self, 'longform_btn'):
             self.longform_btn.setEnabled(False)
@@ -1496,6 +1637,8 @@ class ScriptEditorDialog(QDialog):
             QMessageBox.critical(self, "오류", f"롱폼 대본 생성 중 오류가 발생했습니다:\n{str(e)}")
 
         finally:
+            # 로딩 애니메이션 중지
+            self.loading_overlay.hide_loading()
             self.shorts_btn.setEnabled(True)
             if hasattr(self, 'longform_btn'):
                 self.longform_btn.setEnabled(True)
@@ -2244,6 +2387,10 @@ class YouTubeHotFinder(QMainWindow):
         self.init_ui()
         self.load_settings()
 
+        # 로딩 오버레이 초기화 (UI 생성 후)
+        self.loading_overlay = LoadingOverlay(self)
+        self.loading_overlay.hide()
+
         # 온보딩 다이얼로그 표시 (첫 실행 시 또는 설정에 따라)
         QTimer.singleShot(500, self.show_onboarding_if_needed)
         
@@ -2561,6 +2708,9 @@ class YouTubeHotFinder(QMainWindow):
                 self.refresh_api_quota()
     
     def start_search(self):
+        # 로딩 애니메이션 시작
+        self.loading_overlay.show_loading("검색 중...")
+
         # 로컬 파일에서 API 키 로드
         api_key = APIKeyManager.load_api_key()
         
@@ -2590,11 +2740,13 @@ class YouTubeHotFinder(QMainWindow):
                     self.add_status_message("API 키가 로컬 파일로 마이그레이션되었습니다.")
         
         if not api_key:
+            self.loading_overlay.hide_loading()
             QMessageBox.warning(self, "경고", "먼저 YouTube API 키를 설정해주세요.")
             return
-        
+
         keyword = self.keyword_input.text().strip()
         if not keyword:
+            self.loading_overlay.hide_loading()
             QMessageBox.warning(self, "경고", "검색할 키워드를 입력해주세요.")
             return
         
@@ -2648,23 +2800,32 @@ class YouTubeHotFinder(QMainWindow):
         if self.worker:
             self.worker.cancel()
             self.worker.wait()
-        
+
+        # 로딩 애니메이션 중지
+        self.loading_overlay.hide_loading()
+
         self.search_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
         self.progress_bar.setVisible(False)
         self.add_status_message("검색이 중단되었습니다.")
     
     def handle_results(self, results):
+        # 로딩 애니메이션 중지
+        self.loading_overlay.hide_loading()
+
         self.results = results
         self.populate_table(results)
-        
+
         self.search_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
         self.progress_bar.setVisible(False)
-        
+
         self.add_status_message(f"분석 완료: {len(results)}개의 영상을 찾았습니다.")
-    
+
     def handle_error(self, error_message):
+        # 로딩 애니메이션 중지
+        self.loading_overlay.hide_loading()
+
         self.search_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
         self.progress_bar.setVisible(False)
