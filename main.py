@@ -958,14 +958,36 @@ class ScriptEditorDialog(QDialog):
 
         splitter.addWidget(middle_group)
 
-        # 오른쪽: 추가 기능 (나중에 구현)
-        right_group = QGroupBox("추가 기능")
+        # 오른쪽: 쇼츠 대본 만들기
+        right_group = QGroupBox("쇼츠 대본 만들기")
         right_layout = QVBoxLayout(right_group)
 
-        # 임시 레이블
-        future_label = QLabel("🚀 추후 구현 예정:\n\n• AI 요약 기능\n• 키워드 추출\n• 스크립트 편집\n• 내보내기 기능")
-        future_label.setStyleSheet("QLabel { color: #666; }")
-        right_layout.addWidget(future_label)
+        # 쇼츠 대본 생성 버튼
+        shorts_btn_layout = QHBoxLayout()
+        self.shorts_btn = QPushButton("🎬 쇼츠대본 생성")
+        self.shorts_btn.clicked.connect(self.generate_shorts_script)
+        self.shorts_btn.setEnabled(False)
+        shorts_btn_layout.addWidget(self.shorts_btn)
+
+        # 복사하기 버튼 (초기에는 숨김)
+        self.copy_btn = QPushButton("📋 복사하기")
+        self.copy_btn.clicked.connect(self.copy_shorts_script)
+        self.copy_btn.setVisible(False)
+        shorts_btn_layout.addWidget(self.copy_btn)
+
+        shorts_btn_layout.addStretch()
+        right_layout.addLayout(shorts_btn_layout)
+
+        # 상태 표시 레이블
+        self.shorts_status_label = QLabel("번역된 스크립트가 있어야 쇼츠 대본을 생성할 수 있습니다")
+        self.shorts_status_label.setStyleSheet("QLabel { color: #666; font-size: 11px; }")
+        right_layout.addWidget(self.shorts_status_label)
+
+        # 쇼츠 대본 출력 영역
+        self.shorts_script = QPlainTextEdit()
+        self.shorts_script.setPlaceholderText("생성된 쇼츠 대본이 여기에 표시됩니다...")
+        self.shorts_script.setMaximumHeight(400)
+        right_layout.addWidget(self.shorts_script)
 
         right_layout.addStretch()
         splitter.addWidget(right_group)
@@ -1142,6 +1164,10 @@ class ScriptEditorDialog(QDialog):
             self.translate_status_label.setText("✅ 번역 완료")
             self.translate_status_label.setStyleSheet("QLabel { color: #2e7d32; font-size: 11px; }")
 
+            # 번역 완료 시 쇼츠 대본 생성 버튼 활성화
+            self.shorts_btn.setEnabled(True)
+            self.shorts_status_label.setText("쇼츠 대본 생성 준비 완료")
+
         except Exception as e:
             self.translate_status_label.setText("❌ 번역 실패")
             self.translate_status_label.setStyleSheet("QLabel { color: #d32f2f; font-size: 11px; }")
@@ -1204,6 +1230,173 @@ class ScriptEditorDialog(QDialog):
         except Exception as e:
             # 실제 오류 메시지를 포함하여 재발생
             raise Exception(f"번역 중 오류 발생: {str(e)}")
+
+    def generate_shorts_script(self):
+        """Gemini API로 쇼츠 대본 생성"""
+        translated_text = self.translated_script.toPlainText().strip()
+        if not translated_text:
+            QMessageBox.warning(self, "경고", "번역된 스크립트가 없습니다.")
+            return
+
+        gemini_api_key = APIKeyManager.load_gemini_api_key()
+        if not gemini_api_key:
+            QMessageBox.warning(self, "오류", "Gemini API 키를 먼저 설정해주세요.")
+            return
+
+        self.shorts_btn.setEnabled(False)
+        self.shorts_status_label.setText("쇼츠 대본 생성 중...")
+
+        try:
+            # Gemini API로 쇼츠 대본 생성
+            shorts_script = self.generate_shorts_with_gemini(gemini_api_key, translated_text)
+
+            self.shorts_script.setPlainText(shorts_script)
+            self.shorts_status_label.setText("✅ 쇼츠 대본 생성 완료")
+            self.shorts_status_label.setStyleSheet("QLabel { color: #2e7d32; font-size: 11px; }")
+
+            # 복사하기 버튼 표시
+            self.copy_btn.setVisible(True)
+
+        except Exception as e:
+            self.shorts_status_label.setText("❌ 쇼츠 대본 생성 실패")
+            self.shorts_status_label.setStyleSheet("QLabel { color: #d32f2f; font-size: 11px; }")
+            QMessageBox.critical(self, "오류", f"쇼츠 대본 생성 중 오류가 발생했습니다:\n{str(e)}")
+
+        finally:
+            self.shorts_btn.setEnabled(True)
+
+    def generate_shorts_with_gemini(self, api_key: str, content: str) -> str:
+        """Gemini API로 쇼츠 대본 생성"""
+        try:
+            import requests
+
+            # 쇼츠 대본 생성 프롬프트
+            shorts_guidelines = """
+유튜브 뉴스 쇼츠 제작 지침:
+
+목표: 시청자가 쉽고 빠르게 뉴스를 이해하고 흥미를 유발하여 적극적인 참여(좋아요, 댓글)를 이끌어 내는 짧고 강렬한 숏츠 영상 제작
+
+숏츠 영상 구성법 (60초 내외, 6단계 구성):
+
+1. 인트로 (3초 이내)
+강렬한 호기심을 자극하는 제목형 질문 또는 문장 사용
+예시: "충격! OO의 진짜 이유는?"
+
+2. 도입 질문 (3~10초)
+시청자가 영상을 계속 볼 수밖에 없게 하는 궁금증 유발
+예시: "OO가 왜 갑자기 사라졌을까요?"
+
+3. 상황 설명 (10~25초)
+사건의 핵심 요약 (간결, 명확하게)
+논란이나 사건 배경을 이해할 수 있도록 짧게 정리
+
+4. 핵심 포인트 (25~40초)
+사건과 관련된 주요 이슈 또는 추가 궁금증 제기
+시청자가 추가로 궁금해할 만한 핵심 내용을 강조
+
+5. 놀라움과 유머 (40~50초)
+반전 요소나 흥미로운 추가 사실 소개
+간단한 농담이나 위트있는 비유로 분위기 전환
+
+6. 참여 유도 (마지막 10초)
+시청자의 댓글이나 의견 요청
+친근한 말투로 시청자의 참여를 유도
+예시: "여러분은 어떻게 생각하세요? 댓글로 알려주세요!"
+
+중요사항:
+- 대본은 500자 내외로 제작
+- 초반 후킹은 최대한 강력하고 궁금증을 유발
+- 자막은 명확하고 큼직하게 유지
+- 빠르고 다이내믹한 편집 고려
+"""
+
+            prompt = f"""
+다음 내용을 바탕으로 위의 지침에 따라 유튜브 쇼츠용 대본을 작성해 주세요:
+
+{shorts_guidelines}
+
+원본 내용:
+{content}
+
+위 지침을 정확히 따라 6단계 구성으로 흥미롭고 매력적인 쇼츠 대본을 작성해 주세요. 각 단계별로 명확히 구분하여 작성하고, 500자 내외로 완성해 주세요.
+"""
+
+            url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-pro:generateContent"
+
+            headers = {
+                'Content-Type': 'application/json',
+            }
+
+            data = {
+                "contents": [
+                    {
+                        "parts": [
+                            {
+                                "text": prompt
+                            }
+                        ]
+                    }
+                ]
+            }
+
+            params = {'key': api_key}
+
+            response = requests.post(url, headers=headers, json=data, params=params)
+
+            if response.status_code != 200:
+                error_details = ""
+                try:
+                    error_data = response.json()
+                    if 'error' in error_data:
+                        error_details = f"\nAPI 오류: {error_data['error'].get('message', '알 수 없는 오류')}"
+                        error_code = error_data['error'].get('code', '')
+                        if error_code:
+                            error_details += f"\n오류 코드: {error_code}"
+                except:
+                    error_details = f"\nHTTP 오류 코드: {response.status_code}"
+
+                raise Exception(f"Gemini API 요청 실패{error_details}")
+
+            result = response.json()
+
+            if 'candidates' in result and len(result['candidates']) > 0:
+                content = result['candidates'][0]['content']
+                if 'parts' in content and len(content['parts']) > 0:
+                    return content['parts'][0]['text']
+                else:
+                    raise Exception("Gemini API 응답에서 텍스트를 찾을 수 없습니다")
+            else:
+                raise Exception(f"Gemini API 응답 형식 오류: {result}")
+
+        except requests.exceptions.RequestException as e:
+            raise Exception(f"네트워크 오류: {str(e)}")
+        except Exception as e:
+            if "Gemini API" in str(e):
+                raise e
+            else:
+                raise Exception(f"쇼츠 대본 생성 중 오류 발생: {str(e)}")
+
+    def copy_shorts_script(self):
+        """쇼츠 대본 클립보드에 복사"""
+        shorts_text = self.shorts_script.toPlainText().strip()
+        if not shorts_text:
+            QMessageBox.warning(self, "경고", "복사할 쇼츠 대본이 없습니다.")
+            return
+
+        try:
+            from PySide6.QtGui import QClipboard
+            clipboard = QApplication.clipboard()
+            clipboard.setText(shorts_text)
+
+            # 성공 메시지 표시
+            self.shorts_status_label.setText("✅ 클립보드에 복사되었습니다")
+            self.shorts_status_label.setStyleSheet("QLabel { color: #2e7d32; font-size: 11px; }")
+
+            # 3초 후 원래 상태로 복원
+            QTimer.singleShot(3000, lambda: self.shorts_status_label.setText("✅ 쇼츠 대본 생성 완료"))
+
+        except Exception as e:
+            QMessageBox.critical(self, "오류", f"클립보드 복사 중 오류가 발생했습니다:\n{str(e)}")
 
     def export_script(self):
         """스크립트 내보내기"""
