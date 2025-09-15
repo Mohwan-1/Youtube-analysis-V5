@@ -1092,12 +1092,12 @@ class ScriptEditorDialog(QDialog):
                 full_text = []
                 for caption in captions:
                     # 시간 정보와 함께 텍스트 추가
-                    start_time = int(caption['start'])
+                    start_time = int(caption.start)
                     minutes = start_time // 60
                     seconds = start_time % 60
                     timestamp = f"[{minutes:02d}:{seconds:02d}]"
 
-                    text = caption['text'].strip()
+                    text = caption.text.strip()
                     if text:  # 빈 텍스트는 제외
                         full_text.append(f"{timestamp} {text}")
 
