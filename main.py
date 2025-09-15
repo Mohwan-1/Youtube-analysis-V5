@@ -287,6 +287,34 @@ class APIKeyManager:
             return "*" * len(api_key)
         return api_key[:4] + "*" * (len(api_key) - 8) + api_key[-4:]
 
+    @staticmethod
+    def save_onboarding_skip_date(date: str) -> bool:
+        """온보딩 스킵 날짜 저장"""
+        try:
+            config = APIKeyManager._load_config()
+            config['onboarding_skip_date'] = date
+            APIKeyManager._save_config(config)
+            return True
+        except Exception:
+            return False
+
+    @staticmethod
+    def should_show_onboarding() -> bool:
+        """온보딩을 표시해야 하는지 확인"""
+        try:
+            config = APIKeyManager._load_config()
+            skip_date = config.get('onboarding_skip_date', '')
+
+            if not skip_date:
+                return True
+
+            # 저장된 날짜가 오늘인지 확인
+            from datetime import datetime
+            today = datetime.now().strftime("%Y-%m-%d")
+            return skip_date != today
+        except Exception:
+            return True
+
 class YouTubeAnalyzer:
     def __init__(self, api_key: str):
         self.api_key = api_key
@@ -1882,6 +1910,193 @@ class SubscriptionDialog(QDialog):
         else:
             QMessageBox.critical(self, "오류", "구독 채널 정보 저장에 실패했습니다.")
 
+
+class OnboardingDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.init_ui()
+
+    def init_ui(self):
+        self.setWindowTitle('시돈띵의 YouTube Hot Finder - 시작하기')
+        self.setFixedSize(650, 700)
+        self.setStyleSheet("""
+            QDialog {
+                background-color: #f8f9fa;
+            }
+            QLabel {
+                color: #212529;
+            }
+            .title {
+                font-size: 20px;
+                font-weight: bold;
+                color: #dc3545;
+                margin: 10px;
+            }
+            .section-title {
+                font-size: 14px;
+                font-weight: bold;
+                color: #495057;
+                margin-top: 15px;
+                margin-bottom: 5px;
+            }
+            .content {
+                font-size: 12px;
+                line-height: 1.4;
+                color: #6c757d;
+                margin-left: 10px;
+            }
+            .highlight {
+                color: #dc3545;
+                font-weight: bold;
+            }
+            QPushButton {
+                background-color: #dc3545;
+                color: white;
+                border: none;
+                padding: 8px 16px;
+                border-radius: 4px;
+                font-weight: bold;
+            }
+            QPushButton:hover {
+                background-color: #c82333;
+            }
+            QCheckBox {
+                font-size: 11px;
+                color: #6c757d;
+            }
+        """)
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+
+        # 메인 타이틀
+        title_label = QLabel("🎯 시돈띵의 YouTube Hot Finder")
+        title_label.setProperty("class", "title")
+        title_label.setAlignment(Qt.AlignCenter)
+        layout.addWidget(title_label)
+
+        # 스크롤 영역
+        scroll_area = QScrollArea()
+        scroll_widget = QWidget()
+        scroll_layout = QVBoxLayout(scroll_widget)
+
+        # 주요 기능 섹션
+        features_title = QLabel("📈 주요 기능")
+        features_title.setProperty("class", "section-title")
+        scroll_layout.addWidget(features_title)
+
+        features_content = QLabel("""
+<b>1. 실시간 인기 영상 분석</b>
+• 키워드 검색량과 조회수를 분석하여 가장 많이 시청되는 영상을 벤치마킹
+• 트렌드 파악으로 콘텐츠 기획 속도 향상
+
+<b>2. 단기간 조회수 인사이트 제공</b>
+• 구독자는 적지만 높은 조회수를 기록한 영상을 찾아 빠른 성장 아이디어 제공
+• 경쟁 채널 분석으로 단기간 조회수 확보 전략 수립
+
+<b>3. 외국 영상 대본 번역 & AI 대본 생성</b>
+• 해외 영상을 검색 후 스크립트를 자동 번역
+• 한국어 롱폼·쇼츠 대본 제작 지원 (Gemini AI 활용)
+• 글로벌 콘텐츠 활용으로 차별화된 콘텐츠 제작 가능
+        """)
+        features_content.setProperty("class", "content")
+        features_content.setWordWrap(True)
+        scroll_layout.addWidget(features_content)
+
+        # 사용 방법 섹션
+        usage_title = QLabel("🚀 사용 방법")
+        usage_title.setProperty("class", "section-title")
+        scroll_layout.addWidget(usage_title)
+
+        api_notice = QLabel("⚠️ 우선 API 키 설정을 하셔야 합니다!")
+        api_notice.setProperty("class", "highlight")
+        api_notice.setAlignment(Qt.AlignCenter)
+        scroll_layout.addWidget(api_notice)
+
+        usage_content = QLabel("""
+<b>기본 사용 단계:</b>
+1️⃣ <b>API 키 설정</b> - YouTube Data API, Google Translate API, Gemini API
+2️⃣ <b>검색 키워드 입력</b> - 분석하고 싶은 키워드
+3️⃣ <b>국가·언어 선택</b> - 대상 국가 및 언어 설정
+4️⃣ <b>최소 조회수 필터 설정</b> - 원하는 최소 조회수
+5️⃣ <b>최대 검색결과 수 지정</b> - 최대 30개까지
+6️⃣ <b>검색 기간 설정</b> - 최대 60일까지
+7️⃣ <b>시간당 조회수(VPH) 설정</b> - 인기도 측정 기준
+8️⃣ <b>영상 형태 선택</b> - 롱폼, 쇼츠 등
+
+<b>고급 기능:</b>
+• <b>스크립트 편집</b> - 영상 자막 추출 및 번역
+• <b>AI 대본 생성</b> - 쇼츠/롱폼 맞춤 대본 자동 생성
+• <b>구독 채널 분석</b> - 내 구독 채널들의 영상 분석
+• <b>Excel/CSV 내보내기</b> - 분석 결과 데이터 저장
+        """)
+        usage_content.setProperty("class", "content")
+        usage_content.setWordWrap(True)
+        scroll_layout.addWidget(usage_content)
+
+        # 기대 효과 섹션
+        effects_title = QLabel("💡 기대 효과")
+        effects_title.setProperty("class", "section-title")
+        scroll_layout.addWidget(effects_title)
+
+        effects_content = QLabel("""
+• <b>트렌드 파악</b> → 콘텐츠 기획 속도 향상
+• <b>경쟁 채널 분석</b> → 단기간 조회수 확보 전략
+• <b>글로벌 콘텐츠 활용</b> → 차별화된 콘텐츠 제작
+• <b>AI 대본 생성</b> → 효율적인 콘텐츠 제작 워크플로우
+• <b>데이터 기반 의사결정</b> → 성공 확률 높은 콘텐츠 선택
+        """)
+        effects_content.setProperty("class", "content")
+        effects_content.setWordWrap(True)
+        scroll_layout.addWidget(effects_content)
+
+        scroll_area.setWidget(scroll_widget)
+        scroll_area.setWidgetResizable(True)
+        layout.addWidget(scroll_area)
+
+        # 하단 체크박스와 버튼
+        bottom_layout = QVBoxLayout()
+
+        # 체크박스
+        self.dont_show_today_checkbox = QCheckBox("오늘은 이 창을 열지 않기")
+        bottom_layout.addWidget(self.dont_show_today_checkbox)
+
+        # 버튼 레이아웃
+        button_layout = QHBoxLayout()
+
+        # API 키 설정 버튼
+        api_key_button = QPushButton("🔑 API 키 설정하기")
+        api_key_button.clicked.connect(self.open_api_key_dialog)
+        button_layout.addWidget(api_key_button)
+
+        # 시작하기 버튼
+        start_button = QPushButton("🚀 시작하기")
+        start_button.clicked.connect(self.accept)
+        button_layout.addWidget(start_button)
+
+        # 닫기 버튼
+        close_button = QPushButton("❌ 닫기")
+        close_button.clicked.connect(self.close_dialog)
+        button_layout.addWidget(close_button)
+
+        bottom_layout.addLayout(button_layout)
+        layout.addLayout(bottom_layout)
+
+    def open_api_key_dialog(self):
+        """API 키 설정 다이얼로그 열기"""
+        api_dialog = APIKeyDialog(self)
+        api_dialog.exec()
+
+    def close_dialog(self):
+        """다이얼로그 닫기 (체크박스 상태 저장)"""
+        if self.dont_show_today_checkbox.isChecked():
+            # 오늘 날짜 저장
+            from datetime import datetime
+            today = datetime.now().strftime("%Y-%m-%d")
+            APIKeyManager.save_onboarding_skip_date(today)
+        self.reject()
+
+
 class AnalysisWorker(QThread):
     progress_updated = Signal(int)
     result_ready = Signal(list)
@@ -1988,6 +2203,9 @@ class YouTubeHotFinder(QMainWindow):
         self.selected_channel_ids = []  # 선택된 채널 ID 목록
         self.init_ui()
         self.load_settings()
+
+        # 온보딩 다이얼로그 표시 (첫 실행 시 또는 설정에 따라)
+        QTimer.singleShot(500, self.show_onboarding_if_needed)
         
     def init_ui(self):
         self.setWindowTitle('시돈띵의 YouTube Hot Finder')
@@ -2237,8 +2455,13 @@ class YouTubeHotFinder(QMainWindow):
         
         # 헤더 클릭 이벤트 연결 (커스텀 정렬용)
         header.sectionClicked.connect(self.sort_table_column)
-    
-    
+
+    def show_onboarding_if_needed(self):
+        """필요한 경우 온보딩 다이얼로그 표시"""
+        if APIKeyManager.should_show_onboarding():
+            onboarding_dialog = OnboardingDialog(self)
+            onboarding_dialog.exec()
+
     def setup_api_key(self):
         """API 키 설정 다이얼로그 열기"""
         dialog = APIKeyDialog(self)
