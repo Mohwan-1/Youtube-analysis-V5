@@ -1088,24 +1088,19 @@ class ScriptEditorDialog(QDialog):
                         else:
                             return ""
 
-                # 자막 텍스트 조합
+                # 자막 텍스트 조합 (시간 표시 제거)
                 full_text = []
                 for caption in captions:
-                    # 시간 정보와 함께 텍스트 추가
-                    start_time = int(caption.start)
-                    minutes = start_time // 60
-                    seconds = start_time % 60
-                    timestamp = f"[{minutes:02d}:{seconds:02d}]"
-
                     text = caption.text.strip()
                     if text:  # 빈 텍스트는 제외
-                        full_text.append(f"{timestamp} {text}")
+                        full_text.append(text)
 
                 if full_text:
                     result = f"=== {language} 자막 ===\n"
                     result += f"비디오 ID: {video_id}\n"
                     result += f"총 {len(full_text)}개 자막 세그먼트\n\n"
-                    result += "\n".join(full_text)
+                    # 텍스트를 공백으로 연결하여 자연스러운 문장 형태로 만듦
+                    result += " ".join(full_text)
                     return result
                 else:
                     return ""
