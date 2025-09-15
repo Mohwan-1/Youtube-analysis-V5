@@ -5,7 +5,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[],
+    datas=[('android-icon-48x48.png', '.'), ('white@2x.png', '.')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

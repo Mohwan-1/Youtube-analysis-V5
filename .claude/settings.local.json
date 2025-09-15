@@ -18,7 +18,13 @@
       "Read(c:\\Users\\sdisd\\Desktop/**)",
       "Read(c:\\Users\\sdisd\\Desktop/**)",
       "Bash(powershell Remove-Item:*)",
-      "Read(c:\\Users\\sdisd\\Desktop/**)"
+      "Read(c:\\Users\\sdisd\\Desktop/**)",
+      "Bash(git remote add:*)",
+      "Bash(git push:*)",
+      "Bash(git reset:*)",
+      "Bash(git checkout:*)",
+      "Bash(tasklist)",
+      "Bash(findstr:*)"
     ],
     "deny": [],
     "ask": []
