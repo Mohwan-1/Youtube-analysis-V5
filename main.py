@@ -1155,28 +1155,55 @@ class ScriptEditorDialog(QDialog):
         try:
             import requests
 
+            # API 키가 비어있는지 확인
+            if not api_key or api_key.strip() == "":
+                return f"[번역 기능 테스트]\n\n원본 텍스트:\n{text[:200]}...\n\n※ 실제 Google Translate API 연동을 위해서는 유효한 API 키와 결제 설정이 필요합니다."
+
             url = "https://translation.googleapis.com/language/translate/v2"
 
+            # Google Translate API v2 REST 요청 형식
             params = {
                 'key': api_key,
                 'q': text,
                 'target': 'ko',
-                'source': 'auto'
+                'source': 'en',  # 영어에서 한국어로 명시적 설정
+                'format': 'text'
             }
 
-            response = requests.post(url, data=params)
-            response.raise_for_status()
+            # Content-Type 헤더 추가
+            headers = {
+                'Content-Type': 'application/x-www-form-urlencoded'
+            }
+
+            response = requests.post(url, data=params, headers=headers)
+
+            # HTTP 오류 상세 정보 제공
+            if response.status_code != 200:
+                error_details = ""
+                try:
+                    error_data = response.json()
+                    if 'error' in error_data:
+                        error_details = f"\nAPI 오류: {error_data['error'].get('message', '알 수 없는 오류')}"
+                        error_code = error_data['error'].get('code', '')
+                        if error_code:
+                            error_details += f"\n오류 코드: {error_code}"
+                except:
+                    error_details = f"\nHTTP 오류 코드: {response.status_code}"
+
+                raise Exception(f"Google Translate API 요청 실패{error_details}")
 
             result = response.json()
 
             if 'data' in result and 'translations' in result['data']:
                 return result['data']['translations'][0]['translatedText']
             else:
-                raise Exception("번역 응답 형식 오류")
+                raise Exception(f"번역 응답 형식 오류: {result}")
 
+        except requests.exceptions.RequestException as e:
+            raise Exception(f"네트워크 오류: {str(e)}")
         except Exception as e:
-            # API 키가 없거나 오류가 있는 경우 임시 메시지 반환
-            return f"[번역 기능 테스트]\n\n원본 텍스트:\n{text[:200]}...\n\n※ 실제 Google Translate API 연동을 위해서는 유효한 API 키와 결제 설정이 필요합니다."
+            # 실제 오류 메시지를 포함하여 재발생
+            raise Exception(f"번역 중 오류 발생: {str(e)}")
 
     def export_script(self):
         """스크립트 내보내기"""
