@@ -28,7 +28,8 @@
       "Bash(pip show:*)",
       "Bash(taskkill:*)",
       "Read(//c/Users/sdisd/Desktop/**)",
-      "Bash(powershell:*)"
+      "Bash(powershell:*)",
+      "Bash(del /Q *)"
     ],
     "deny": [],
     "ask": []

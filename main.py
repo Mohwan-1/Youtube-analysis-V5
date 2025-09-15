@@ -868,10 +868,11 @@ class APIKeyDialog(QDialog):
             QMessageBox.critical(self, "오류", f"API 키 저장 중 오류가 발생했습니다:\n{str(e)}")
 
 class ScriptEditorDialog(QDialog):
-    def __init__(self, video_url: str, video_title: str = "", parent=None):
+    def __init__(self, video_url: str, video_title: str = "", video_type: str = "롱폼", parent=None):
         super().__init__(parent)
         self.video_url = video_url
         self.video_title = video_title
+        self.video_type = video_type
         self.video_id = self.extract_video_id(video_url)
         self.init_ui()
 
@@ -958,36 +959,73 @@ class ScriptEditorDialog(QDialog):
 
         splitter.addWidget(middle_group)
 
-        # 오른쪽: 쇼츠 대본 만들기
-        right_group = QGroupBox("쇼츠 대본 만들기")
+        # 오른쪽: 유튜브 대본 만들기
+        right_group = QGroupBox("유튜브 대본 만들기")
         right_layout = QVBoxLayout(right_group)
 
+        # 대본 생성 버튼들
+        buttons_layout = QHBoxLayout()
+
         # 쇼츠 대본 생성 버튼
-        shorts_btn_layout = QHBoxLayout()
         self.shorts_btn = QPushButton("🎬 쇼츠대본 생성")
         self.shorts_btn.clicked.connect(self.generate_shorts_script)
         self.shorts_btn.setEnabled(False)
-        shorts_btn_layout.addWidget(self.shorts_btn)
+        self.longform_btn.setEnabled(False)
+        buttons_layout.addWidget(self.shorts_btn)
 
-        # 복사하기 버튼 (초기에는 숨김)
-        self.copy_btn = QPushButton("📋 복사하기")
-        self.copy_btn.clicked.connect(self.copy_shorts_script)
-        self.copy_btn.setVisible(False)
-        shorts_btn_layout.addWidget(self.copy_btn)
+        # 롱폼 대본 생성 버튼
+        self.longform_btn = QPushButton("🎬 롱폼대본 생성")
+        self.longform_btn.clicked.connect(self.generate_longform_script)
+        self.longform_btn.setEnabled(False)
+        buttons_layout.addWidget(self.longform_btn)
 
-        shorts_btn_layout.addStretch()
-        right_layout.addLayout(shorts_btn_layout)
+        buttons_layout.addStretch()
+        right_layout.addLayout(buttons_layout)
+
+        # 복사하기 버튼 레이아웃 (초기에는 숨김)
+        copy_layout = QHBoxLayout()
+        self.copy_shorts_btn = QPushButton("📋 쇼츠 대본 복사")
+        self.copy_shorts_btn.clicked.connect(self.copy_shorts_script)
+        self.copy_shorts_btn.setVisible(False)
+        copy_layout.addWidget(self.copy_shorts_btn)
+
+        self.copy_longform_btn = QPushButton("📋 롱폼 대본 복사")
+        self.copy_longform_btn.clicked.connect(self.copy_longform_script)
+        self.copy_longform_btn.setVisible(False)
+        copy_layout.addWidget(self.copy_longform_btn)
+
+        copy_layout.addStretch()
+        right_layout.addLayout(copy_layout)
 
         # 상태 표시 레이블
-        self.shorts_status_label = QLabel("번역된 스크립트가 있어야 쇼츠 대본을 생성할 수 있습니다")
-        self.shorts_status_label.setStyleSheet("QLabel { color: #666; font-size: 11px; }")
-        right_layout.addWidget(self.shorts_status_label)
+        self.script_status_label = QLabel("번역된 스크립트가 있어야 대본을 생성할 수 있습니다")
+        self.script_status_label.setStyleSheet("QLabel { color: #666; font-size: 11px; }")
+        right_layout.addWidget(self.script_status_label)
+
+        # 대본 출력 영역
+        output_layout = QVBoxLayout()
 
         # 쇼츠 대본 출력 영역
+        shorts_label = QLabel("쇼츠 대본:")
+        shorts_label.setStyleSheet("QLabel { font-weight: bold; margin-top: 10px; }")
+        output_layout.addWidget(shorts_label)
+
         self.shorts_script = QPlainTextEdit()
         self.shorts_script.setPlaceholderText("생성된 쇼츠 대본이 여기에 표시됩니다...")
-        self.shorts_script.setMaximumHeight(400)
-        right_layout.addWidget(self.shorts_script)
+        self.shorts_script.setMaximumHeight(200)
+        output_layout.addWidget(self.shorts_script)
+
+        # 롱폼 대본 출력 영역
+        longform_label = QLabel("롱폼 대본:")
+        longform_label.setStyleSheet("QLabel { font-weight: bold; margin-top: 10px; }")
+        output_layout.addWidget(longform_label)
+
+        self.longform_script = QPlainTextEdit()
+        self.longform_script.setPlaceholderText("생성된 롱폼 대본이 여기에 표시됩니다...")
+        self.longform_script.setMaximumHeight(200)
+        output_layout.addWidget(self.longform_script)
+
+        right_layout.addLayout(output_layout)
 
         right_layout.addStretch()
         splitter.addWidget(right_group)
@@ -1166,7 +1204,8 @@ class ScriptEditorDialog(QDialog):
 
             # 번역 완료 시 쇼츠 대본 생성 버튼 활성화
             self.shorts_btn.setEnabled(True)
-            self.shorts_status_label.setText("쇼츠 대본 생성 준비 완료")
+            self.longform_btn.setEnabled(True)
+            self.script_status_label.setText("쇼츠 대본 생성 준비 완료")
 
         except Exception as e:
             self.translate_status_label.setText("❌ 번역 실패")
@@ -1244,26 +1283,28 @@ class ScriptEditorDialog(QDialog):
             return
 
         self.shorts_btn.setEnabled(False)
-        self.shorts_status_label.setText("쇼츠 대본 생성 중...")
+        self.longform_btn.setEnabled(False)
+        self.script_status_label.setText("쇼츠 대본 생성 중...")
 
         try:
             # Gemini API로 쇼츠 대본 생성
             shorts_script = self.generate_shorts_with_gemini(gemini_api_key, translated_text)
 
             self.shorts_script.setPlainText(shorts_script)
-            self.shorts_status_label.setText("✅ 쇼츠 대본 생성 완료")
-            self.shorts_status_label.setStyleSheet("QLabel { color: #2e7d32; font-size: 11px; }")
+            self.script_status_label.setText("✅ 쇼츠 대본 생성 완료")
+            self.script_status_label.setStyleSheet("QLabel { color: #2e7d32; font-size: 11px; }")
 
             # 복사하기 버튼 표시
-            self.copy_btn.setVisible(True)
+            self.copy_shorts_btn.setVisible(True)
 
         except Exception as e:
-            self.shorts_status_label.setText("❌ 쇼츠 대본 생성 실패")
-            self.shorts_status_label.setStyleSheet("QLabel { color: #d32f2f; font-size: 11px; }")
+            self.script_status_label.setText("❌ 쇼츠 대본 생성 실패")
+            self.script_status_label.setStyleSheet("QLabel { color: #d32f2f; font-size: 11px; }")
             QMessageBox.critical(self, "오류", f"쇼츠 대본 생성 중 오류가 발생했습니다:\n{str(e)}")
 
         finally:
             self.shorts_btn.setEnabled(True)
+            self.longform_btn.setEnabled(True)
 
     def generate_shorts_with_gemini(self, api_key: str, content: str) -> str:
         """Gemini API로 쇼츠 대본 생성"""
@@ -1372,11 +1413,145 @@ class ScriptEditorDialog(QDialog):
             clipboard.setText(shorts_text)
 
             # 성공 메시지 표시
-            self.shorts_status_label.setText("✅ 클립보드에 복사되었습니다")
-            self.shorts_status_label.setStyleSheet("QLabel { color: #2e7d32; font-size: 11px; }")
+            self.script_status_label.setText("✅ 클립보드에 복사되었습니다")
+            self.script_status_label.setStyleSheet("QLabel { color: #2e7d32; font-size: 11px; }")
 
             # 3초 후 원래 상태로 복원
-            QTimer.singleShot(3000, lambda: self.shorts_status_label.setText("✅ 쇼츠 대본 생성 완료"))
+            QTimer.singleShot(3000, lambda: self.script_status_label.setText("✅ 쇼츠 대본 생성 완료"))
+
+        except Exception as e:
+            QMessageBox.critical(self, "오류", f"클립보드 복사 중 오류가 발생했습니다:\n{str(e)}")
+
+    def generate_longform_script(self):
+        """Gemini API로 롱폼 대본 생성"""
+        # 쇼츠 영상인지 확인
+        if self.video_type == "쇼츠":
+            QMessageBox.warning(self, "경고", "쇼츠영상으로는 롱폼 대본을 생성할 수 없습니다.")
+            return
+
+        translated_text = self.translated_script.toPlainText().strip()
+        if not translated_text:
+            QMessageBox.warning(self, "경고", "번역된 스크립트가 없습니다.")
+            return
+
+        gemini_api_key = APIKeyManager.load_gemini_api_key()
+        if not gemini_api_key:
+            QMessageBox.warning(self, "오류", "Gemini API 키를 먼저 설정해주세요.")
+            return
+
+        self.shorts_btn.setEnabled(False)
+        self.longform_btn.setEnabled(False)
+        self.script_status_label.setText("롱폼 대본 생성 중...")
+
+        try:
+            # Gemini API로 롱폼 대본 생성
+            longform_script = self.generate_longform_with_gemini(gemini_api_key, translated_text)
+
+            self.longform_script.setPlainText(longform_script)
+            self.script_status_label.setText("✅ 롱폼 대본 생성 완료")
+            self.script_status_label.setStyleSheet("QLabel { color: #2e7d32; font-size: 11px; }")
+
+            # 복사하기 버튼 표시
+            self.copy_longform_btn.setVisible(True)
+
+        except Exception as e:
+            self.script_status_label.setText("❌ 롱폼 대본 생성 실패")
+            self.script_status_label.setStyleSheet("QLabel { color: #d32f2f; font-size: 11px; }")
+            QMessageBox.critical(self, "오류", f"롱폼 대본 생성 중 오류가 발생했습니다:\n{str(e)}")
+
+        finally:
+            self.shorts_btn.setEnabled(True)
+            self.longform_btn.setEnabled(True)
+
+    def generate_longform_with_gemini(self, api_key: str, content: str) -> str:
+        """Gemini API로 롱폼 대본 생성"""
+        try:
+            import requests
+
+            # API 키가 비어있는지 확인
+            if not api_key or api_key.strip() == "":
+                return f"[롱폼 대본 기능 테스트]\n\n원본 내용:\n{content[:200]}...\n\n※ 실제 Gemini API 연동을 위해서는 유효한 API 키가 필요합니다.\nGoogle AI Studio에서 무료 API 키를 발급받으세요."
+
+            # 롱폼 대본 생성을 위한 프롬프트
+            prompt = "스크립트 내용을 참고해서 다른 구성으로 유튜브용 롱폼 대본을 만들어줘 효과음 이런거 다빼고 순수하게 대사만 만들어줘"
+
+            # 무료 모델들을 순서대로 시도
+            models_to_try = [
+                "gemini-1.5-flash",  # 무료 모델
+                "gemini-1.5-flash-latest",  # 최신 무료 모델
+                "gemini-1.5-flash-8b"  # 더 빠른 무료 모델
+            ]
+
+            last_error = None
+
+            for model in models_to_try:
+                try:
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+                    headers = {
+                        'Content-Type': 'application/json',
+                    }
+
+                    data = {
+                        "contents": [
+                            {
+                                "parts": [
+                                    {
+                                        "text": f"{prompt}\n\n원본 스크립트:\n{content}"
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+
+                    # API 요청
+                    response = requests.post(
+                        f"{url}?key={api_key}",
+                        headers=headers,
+                        json=data,
+                        timeout=30
+                    )
+
+                    if response.status_code == 200:
+                        result = response.json()
+                        if 'candidates' in result and len(result['candidates']) > 0:
+                            generated_text = result['candidates'][0]['content']['parts'][0]['text']
+                            return generated_text
+                        else:
+                            last_error = "응답에서 생성된 텍스트를 찾을 수 없습니다"
+                            continue
+                    else:
+                        last_error = f"API 응답 오류 (모델: {model}): {response.status_code} - {response.text}"
+                        continue
+
+                except Exception as e:
+                    last_error = f"모델 {model} 호출 실패: {str(e)}"
+                    continue
+
+            # 모든 모델 시도 실패
+            raise Exception(f"모든 Gemini 모델 호출에 실패했습니다. 마지막 오류: {last_error}")
+
+        except Exception as e:
+            raise Exception(f"롱폼 대본 생성 실패: {str(e)}")
+
+    def copy_longform_script(self):
+        """롱폼 대본 클립보드에 복사"""
+        longform_text = self.longform_script.toPlainText().strip()
+        if not longform_text:
+            QMessageBox.warning(self, "경고", "복사할 롱폼 대본이 없습니다.")
+            return
+
+        try:
+            from PySide6.QtGui import QClipboard
+            clipboard = QApplication.clipboard()
+            clipboard.setText(longform_text)
+
+            # 성공 메시지 표시
+            self.script_status_label.setText("✅ 클립보드에 복사되었습니다")
+            self.script_status_label.setStyleSheet("QLabel { color: #2e7d32; font-size: 11px; }")
+
+            # 3초 후 원래 상태로 복원
+            QTimer.singleShot(3000, lambda: self.script_status_label.setText("✅ 롱폼 대본 생성 완료"))
 
         except Exception as e:
             QMessageBox.critical(self, "오류", f"클립보드 복사 중 오류가 발생했습니다:\n{str(e)}")
@@ -2503,13 +2678,16 @@ class YouTubeHotFinder(QMainWindow):
     def open_script_editor(self, video_url: str, row: int):
         """스크립트 편집 창 열기"""
         try:
-            # 해당 행의 영상 제목 가져오기
+            # 해당 행의 영상 정보 가져오기
             video_title = ""
+            video_type = "롱폼"  # 기본값
             if row < len(self.results):
                 video_title = self.results[row].get('title', '')
+                duration_seconds = self.results[row].get('duration_seconds', 0)
+                video_type = "쇼츠" if duration_seconds > 0 and duration_seconds <= 60 else "롱폼"
 
             # 스크립트 편집 다이얼로그 열기
-            dialog = ScriptEditorDialog(video_url, video_title, self)
+            dialog = ScriptEditorDialog(video_url, video_title, video_type, self)
             dialog.show()  # 모달이 아닌 일반 창으로 열기
 
         except Exception as e:
