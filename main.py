@@ -70,12 +70,11 @@ class LoadingWidget(QWidget):
         super().__init__(parent)
         self.setFixedSize(100, 100)
         self._rotation_angle = 0
-        self.animation = QPropertyAnimation(self, b"rotation_angle")
-        self.animation.setDuration(1000)  # 1초
-        self.animation.setStartValue(0)
-        self.animation.setEndValue(360)
-        self.animation.setLoopCount(-1)  # 무한 반복
-        self.animation.setEasingCurve(QEasingCurve.Linear)
+
+        # QTimer 기반 애니메이션 (더 안정적)
+        self.timer = QTimer()
+        self.timer.timeout.connect(self.update_rotation)
+        self.timer.setInterval(50)  # 50ms마다 업데이트 (부드러운 애니메이션)
 
         # 반투명 배경
         self.setStyleSheet("""
@@ -85,23 +84,19 @@ class LoadingWidget(QWidget):
             }
         """)
 
-    def get_rotation_angle(self):
-        return self._rotation_angle
-
-    def set_rotation_angle(self, angle):
-        self._rotation_angle = angle
+    def update_rotation(self):
+        """회전 각도 업데이트"""
+        self._rotation_angle = (self._rotation_angle + 10) % 360
         self.update()
-
-    rotation_angle = property(get_rotation_angle, set_rotation_angle)
 
     def start_animation(self):
         """애니메이션 시작"""
-        self.animation.start()
+        self.timer.start()
         self.show()
 
     def stop_animation(self):
         """애니메이션 중지"""
-        self.animation.stop()
+        self.timer.stop()
         self.hide()
 
     def paintEvent(self, event):
@@ -1216,8 +1211,8 @@ class ScriptEditorDialog(QDialog):
             QMessageBox.warning(self, "오류", "올바른 YouTube URL이 아닙니다.\n\n지원하는 URL 형식:\n• https://www.youtube.com/watch?v=VIDEO_ID\n• https://youtu.be/VIDEO_ID")
             return
 
-        # 로딩 애니메이션 시작
-        self.loading_overlay.show_loading("자막 로드 중...")
+        # 자막 로드 중 표시 (애니메이션 없음)
+        self.script_status_label.setText("자막 검색 중...")
 
         self.load_script_btn.setEnabled(False)
         self.script_status_label.setText("자막 검색 중...")
@@ -1269,8 +1264,6 @@ class ScriptEditorDialog(QDialog):
             QMessageBox.critical(self, "오류", f"자막 로드 중 오류가 발생했습니다:\n\n{str(e)}\n\n다시 시도해보세요.")
 
         finally:
-            # 로딩 애니메이션 중지
-            self.loading_overlay.hide_loading()
             self.load_script_btn.setEnabled(True)
 
     def fetch_video_captions(self, api_key: str, video_id: str) -> str:
@@ -1445,8 +1438,8 @@ class ScriptEditorDialog(QDialog):
             QMessageBox.warning(self, "오류", "Gemini API 키를 먼저 설정해주세요.")
             return
 
-        # 로딩 애니메이션 시작
-        self.loading_overlay.show_loading("쇼츠 대본 생성 중...")
+        # 쇼츠 대본 생성 중 표시 (애니메이션 없음)
+        self.script_status_label.setText("쇼츠 대본 생성 중...")
 
         self.shorts_btn.setEnabled(False)
         if hasattr(self, 'longform_btn'):
@@ -1470,8 +1463,6 @@ class ScriptEditorDialog(QDialog):
             QMessageBox.critical(self, "오류", f"쇼츠 대본 생성 중 오류가 발생했습니다:\n{str(e)}")
 
         finally:
-            # 로딩 애니메이션 중지
-            self.loading_overlay.hide_loading()
             self.shorts_btn.setEnabled(True)
             if hasattr(self, 'longform_btn'):
                 self.longform_btn.setEnabled(True)
@@ -1612,8 +1603,8 @@ class ScriptEditorDialog(QDialog):
             QMessageBox.warning(self, "오류", "Gemini API 키를 먼저 설정해주세요.")
             return
 
-        # 로딩 애니메이션 시작
-        self.loading_overlay.show_loading("롱폼 대본 생성 중...")
+        # 롱폼 대본 생성 중 표시 (애니메이션 없음)
+        self.script_status_label.setText("롱폼 대본 생성 중...")
 
         self.shorts_btn.setEnabled(False)
         if hasattr(self, 'longform_btn'):
@@ -1637,8 +1628,6 @@ class ScriptEditorDialog(QDialog):
             QMessageBox.critical(self, "오류", f"롱폼 대본 생성 중 오류가 발생했습니다:\n{str(e)}")
 
         finally:
-            # 로딩 애니메이션 중지
-            self.loading_overlay.hide_loading()
             self.shorts_btn.setEnabled(True)
             if hasattr(self, 'longform_btn'):
                 self.longform_btn.setEnabled(True)
@@ -2789,12 +2778,14 @@ class YouTubeHotFinder(QMainWindow):
         else:
             self.add_status_message(f"'{keyword}' 키워드로 분석을 시작합니다...")
         
-        # 워커 스레드 시작
+        # 워커 스레드 시작 (애니메이션이 시작된 후 실행)
         self.worker = AnalysisWorker(api_key, keyword, search_settings, selected_channels, is_subscription_search)
         self.worker.progress_updated.connect(self.progress_bar.setValue)
         self.worker.result_ready.connect(self.handle_results)
         self.worker.error_occurred.connect(self.handle_error)
-        self.worker.start()
+
+        # 애니메이션이 시작된 후 워커 스레드 시작
+        QTimer.singleShot(100, self.worker.start)
     
     def stop_search(self):
         if self.worker:
