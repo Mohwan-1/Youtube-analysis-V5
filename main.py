@@ -1060,9 +1060,12 @@ class ScriptEditorDialog(QDialog):
             from youtube_transcript_api import YouTubeTranscriptApi
             from youtube_transcript_api._errors import TranscriptsDisabled, NoTranscriptFound
 
+            # YouTube Transcript API 인스턴스 생성
+            yt_api = YouTubeTranscriptApi()
+
             # 한국어 자막을 우선적으로 시도
             try:
-                transcript_list = YouTubeTranscriptApi.list_transcripts(video_id)
+                transcript_list = yt_api.list(video_id)
 
                 # 한국어 자막 찾기
                 try:
