@@ -740,6 +740,7 @@ class APIKeyDialog(QDialog):
 
         youtube_help = QTextBrowser()
         youtube_help.setMaximumHeight(100)
+        youtube_help.setOpenExternalLinks(True)  # 외부 링크 열기 활성화
         youtube_help.setHtml("""
         <p><b>YouTube Data API v3 키 발급 방법:</b></p>
         <ol>
@@ -764,6 +765,7 @@ class APIKeyDialog(QDialog):
 
         translate_help = QTextBrowser()
         translate_help.setMaximumHeight(100)
+        translate_help.setOpenExternalLinks(True)  # 외부 링크 열기 활성화
         translate_help.setHtml("""
         <p><b>Google Translate API 키 발급 방법:</b></p>
         <ol>
@@ -788,6 +790,7 @@ class APIKeyDialog(QDialog):
 
         gemini_help = QTextBrowser()
         gemini_help.setMaximumHeight(100)
+        gemini_help.setOpenExternalLinks(True)  # 외부 링크 열기 활성화
         gemini_help.setHtml("""
         <p><b>Google Gemini API 키 발급 방법:</b></p>
         <ol>
