@@ -288,11 +288,11 @@ class APIKeyManager:
         return api_key[:4] + "*" * (len(api_key) - 8) + api_key[-4:]
 
     @staticmethod
-    def save_onboarding_skip_date(date: str) -> bool:
-        """온보딩 스킵 날짜 저장"""
+    def save_onboarding_skip_setting(skip_onboarding: bool) -> bool:
+        """온보딩 스킵 설정 저장"""
         try:
             config = APIKeyManager._load_config()
-            config['onboarding_skip_date'] = date
+            config['skip_onboarding'] = skip_onboarding
             APIKeyManager._save_config(config)
             return True
         except Exception:
@@ -303,15 +303,8 @@ class APIKeyManager:
         """온보딩을 표시해야 하는지 확인"""
         try:
             config = APIKeyManager._load_config()
-            skip_date = config.get('onboarding_skip_date', '')
-
-            if not skip_date:
-                return True
-
-            # 저장된 날짜가 오늘인지 확인
-            from datetime import datetime
-            today = datetime.now().strftime("%Y-%m-%d")
-            return skip_date != today
+            skip_onboarding = config.get('skip_onboarding', False)
+            return not skip_onboarding
         except Exception:
             return True
 
@@ -1918,51 +1911,57 @@ class OnboardingDialog(QDialog):
 
     def init_ui(self):
         self.setWindowTitle('시돈띵의 YouTube Hot Finder - 시작하기')
-        self.setFixedSize(650, 700)
+        self.setFixedSize(650, 750)
         self.setStyleSheet("""
             QDialog {
-                background-color: #f8f9fa;
+                background-color: #2c3e50;
             }
             QLabel {
-                color: #212529;
+                color: #ffffff;
             }
             .title {
                 font-size: 20px;
                 font-weight: bold;
-                color: #dc3545;
+                color: #e74c3c;
                 margin: 10px;
             }
             .section-title {
-                font-size: 14px;
+                font-size: 16px;
                 font-weight: bold;
-                color: #495057;
+                color: #3498db;
                 margin-top: 15px;
                 margin-bottom: 5px;
             }
             .content {
-                font-size: 12px;
-                line-height: 1.4;
-                color: #6c757d;
+                font-size: 13px;
+                line-height: 1.5;
+                color: #ffffff;
                 margin-left: 10px;
             }
             .highlight {
-                color: #dc3545;
+                color: #e74c3c;
                 font-weight: bold;
+                font-size: 14px;
             }
             QPushButton {
-                background-color: #dc3545;
+                background-color: #e74c3c;
                 color: white;
                 border: none;
-                padding: 8px 16px;
-                border-radius: 4px;
+                padding: 10px 20px;
+                border-radius: 5px;
                 font-weight: bold;
+                font-size: 12px;
             }
             QPushButton:hover {
-                background-color: #c82333;
+                background-color: #c0392b;
             }
             QCheckBox {
-                font-size: 11px;
-                color: #6c757d;
+                font-size: 12px;
+                color: #ffffff;
+            }
+            QScrollArea {
+                border: none;
+                background-color: transparent;
             }
         """)
 
@@ -1985,21 +1984,20 @@ class OnboardingDialog(QDialog):
         features_title.setProperty("class", "section-title")
         scroll_layout.addWidget(features_title)
 
-        features_content = QLabel("""
-<b>1. 실시간 인기 영상 분석</b>
-• 키워드 검색량과 조회수를 분석하여 가장 많이 시청되는 영상을 벤치마킹
-• 트렌드 파악으로 콘텐츠 기획 속도 향상
+        features_content = QLabel("""<b>1. 실시간 인기 영상 분석</b><br>
+   • 키워드 검색량과 조회수를 분석하여 가장 많이 시청되는 영상을 벤치마킹<br>
+   • 트렌드 파악으로 콘텐츠 기획 속도 향상<br><br>
 
-<b>2. 단기간 조회수 인사이트 제공</b>
-• 구독자는 적지만 높은 조회수를 기록한 영상을 찾아 빠른 성장 아이디어 제공
-• 경쟁 채널 분석으로 단기간 조회수 확보 전략 수립
+<b>2. 단기간 조회수 인사이트 제공</b><br>
+   • 구독자는 적지만 높은 조회수를 기록한 영상을 찾아 빠른 성장 아이디어 제공<br>
+   • 경쟁 채널 분석으로 단기간 조회수 확보 전략 수립<br><br>
 
-<b>3. 외국 영상 대본 번역 & AI 대본 생성</b>
-• 해외 영상을 검색 후 스크립트를 자동 번역
-• 한국어 롱폼·쇼츠 대본 제작 지원 (Gemini AI 활용)
-• 글로벌 콘텐츠 활용으로 차별화된 콘텐츠 제작 가능
-        """)
+<b>3. 외국 영상 대본 번역 & AI 대본 생성</b><br>
+   • 해외 영상을 검색 후 스크립트를 자동 번역<br>
+   • 한국어 롱폼·쇼츠 대본 제작 지원 (Gemini AI 활용)<br>
+   • 글로벌 콘텐츠 활용으로 차별화된 콘텐츠 제작 가능""")
         features_content.setProperty("class", "content")
+        features_content.setTextFormat(Qt.RichText)
         features_content.setWordWrap(True)
         scroll_layout.addWidget(features_content)
 
@@ -2013,24 +2011,52 @@ class OnboardingDialog(QDialog):
         api_notice.setAlignment(Qt.AlignCenter)
         scroll_layout.addWidget(api_notice)
 
-        usage_content = QLabel("""
-<b>기본 사용 단계:</b>
-1️⃣ <b>API 키 설정</b> - YouTube Data API, Google Translate API, Gemini API
-2️⃣ <b>검색 키워드 입력</b> - 분석하고 싶은 키워드
-3️⃣ <b>국가·언어 선택</b> - 대상 국가 및 언어 설정
-4️⃣ <b>최소 조회수 필터 설정</b> - 원하는 최소 조회수
-5️⃣ <b>최대 검색결과 수 지정</b> - 최대 30개까지
-6️⃣ <b>검색 기간 설정</b> - 최대 60일까지
-7️⃣ <b>시간당 조회수(VPH) 설정</b> - 인기도 측정 기준
-8️⃣ <b>영상 형태 선택</b> - 롱폼, 쇼츠 등
+        api_info = QLabel("🔧 최초 1회만 설정 하시면 됩니다")
+        api_info.setProperty("class", "info-text")
+        api_info.setAlignment(Qt.AlignCenter)
+        scroll_layout.addWidget(api_info)
 
-<b>고급 기능:</b>
-• <b>스크립트 편집</b> - 영상 자막 추출 및 번역
-• <b>AI 대본 생성</b> - 쇼츠/롱폼 맞춤 대본 자동 생성
-• <b>구독 채널 분석</b> - 내 구독 채널들의 영상 분석
-• <b>Excel/CSV 내보내기</b> - 분석 결과 데이터 저장
-        """)
+        usage_content = QLabel("""<b>기본 사용 단계:</b><br><br>
+
+<b>1. API 키 설정</b><br>
+   - YouTube Data API, Google Translate API, Gemini API<br><br>
+
+<b>2. 검색 키워드 입력</b><br>
+   - 분석하고 싶은 키워드<br><br>
+
+<b>3. 국가·언어 선택</b><br>
+   - 대상 국가 및 언어 설정<br><br>
+
+<b>4. 최소 조회수 필터 설정</b><br>
+   - 원하는 최소 조회수<br><br>
+
+<b>5. 최대 검색결과 수 지정</b><br>
+   - 최대 50개까지<br><br>
+
+<b>6. 검색 기간 설정</b><br>
+   - 최대 60일까지<br><br>
+
+<b>7. 시간당 조회수(VPH) 설정</b><br>
+   - 인기도 측정 기준<br><br>
+
+<b>8. 영상 형태 선택</b><br>
+   - 롱폼, 쇼츠 등<br><br>
+
+<b>고급 기능:</b><br><br>
+
+<b>9. 스크립트 편집</b><br>
+   - 영상 자막 추출 및 번역<br><br>
+
+<b>10. AI 대본 생성</b><br>
+    - 쇼츠/롱폼 맞춤 대본 자동 생성<br><br>
+
+<b>11. 구독 채널 분석</b><br>
+    - 내 구독 채널들의 영상 분석<br><br>
+
+<b>12. Excel/CSV 내보내기</b><br>
+    - 분석 결과 데이터 저장""")
         usage_content.setProperty("class", "content")
+        usage_content.setTextFormat(Qt.RichText)
         usage_content.setWordWrap(True)
         scroll_layout.addWidget(usage_content)
 
@@ -2039,14 +2065,22 @@ class OnboardingDialog(QDialog):
         effects_title.setProperty("class", "section-title")
         scroll_layout.addWidget(effects_title)
 
-        effects_content = QLabel("""
-• <b>트렌드 파악</b> → 콘텐츠 기획 속도 향상
-• <b>경쟁 채널 분석</b> → 단기간 조회수 확보 전략
-• <b>글로벌 콘텐츠 활용</b> → 차별화된 콘텐츠 제작
-• <b>AI 대본 생성</b> → 효율적인 콘텐츠 제작 워크플로우
-• <b>데이터 기반 의사결정</b> → 성공 확률 높은 콘텐츠 선택
-        """)
+        effects_content = QLabel("""<b>1. 트렌드 파악</b><br>
+   → 콘텐츠 기획 속도 향상<br><br>
+
+<b>2. 경쟁 채널 분석</b><br>
+   → 단기간 조회수 확보 전략<br><br>
+
+<b>3. 글로벌 콘텐츠 활용</b><br>
+   → 차별화된 콘텐츠 제작<br><br>
+
+<b>4. AI 대본 생성</b><br>
+   → 효율적인 콘텐츠 제작 워크플로우<br><br>
+
+<b>5. 데이터 기반 의사결정</b><br>
+   → 성공 확률 높은 콘텐츠 선택""")
         effects_content.setProperty("class", "content")
+        effects_content.setTextFormat(Qt.RichText)
         effects_content.setWordWrap(True)
         scroll_layout.addWidget(effects_content)
 
@@ -2090,10 +2124,8 @@ class OnboardingDialog(QDialog):
     def close_dialog(self):
         """다이얼로그 닫기 (체크박스 상태 저장)"""
         if self.dont_show_today_checkbox.isChecked():
-            # 오늘 날짜 저장
-            from datetime import datetime
-            today = datetime.now().strftime("%Y-%m-%d")
-            APIKeyManager.save_onboarding_skip_date(today)
+            # 온보딩 스킵 설정 저장
+            APIKeyManager.save_onboarding_skip_setting(True)
         self.reject()
 
 
@@ -2245,6 +2277,25 @@ class YouTubeHotFinder(QMainWindow):
         header_layout.addWidget(title_label)
         
         header_layout.addStretch()
+
+        # 사용법 보기 버튼 추가 (우측 상단)
+        help_button = QPushButton("사용법 보기")
+        help_button.setFixedSize(100, 30)
+        help_button.clicked.connect(self.show_onboarding_dialog)
+        help_button.setStyleSheet("""
+            QPushButton {
+                background-color: #4CAF50;
+                color: white;
+                border: none;
+                border-radius: 5px;
+                font-weight: bold;
+            }
+            QPushButton:hover {
+                background-color: #45a049;
+            }
+        """)
+        header_layout.addWidget(help_button)
+
         layout.addLayout(header_layout)
         
         # 상단 설정 패널
@@ -2461,6 +2512,11 @@ class YouTubeHotFinder(QMainWindow):
         if APIKeyManager.should_show_onboarding():
             onboarding_dialog = OnboardingDialog(self)
             onboarding_dialog.exec()
+
+    def show_onboarding_dialog(self):
+        """사용법 보기 버튼을 통한 온보딩 다이얼로그 표시 (항상 표시)"""
+        onboarding_dialog = OnboardingDialog(self)
+        onboarding_dialog.exec()
 
     def setup_api_key(self):
         """API 키 설정 다이얼로그 열기"""
