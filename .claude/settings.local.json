@@ -25,7 +25,10 @@
       "Bash(git checkout:*)",
       "Bash(tasklist)",
       "Bash(findstr:*)",
-      "Bash(pip show:*)"
+      "Bash(pip show:*)",
+      "Bash(taskkill:*)",
+      "Read(//c/Users/sdisd/Desktop/**)",
+      "Bash(powershell:*)"
     ],
     "deny": [],
     "ask": []

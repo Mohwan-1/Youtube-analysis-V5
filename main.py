@@ -1292,7 +1292,7 @@ class ScriptEditorDialog(QDialog):
             models_to_try = [
                 "gemini-1.5-flash",  # 무료 모델
                 "gemini-1.5-flash-latest",  # 최신 무료 모델
-                "gemini-pro"  # 백업용
+                "gemini-1.5-flash-8b"  # 더 빠른 무료 모델
             ]
 
             last_error = None
@@ -2006,10 +2006,10 @@ class YouTubeHotFinder(QMainWindow):
     
     def create_results_table(self):
         self.results_table = QTableWidget()
-        self.results_table.setColumnCount(10)
+        self.results_table.setColumnCount(11)
         self.results_table.setHorizontalHeaderLabels([
             "채널명", "제목", "업로드", "조회수", "시간당조회수",
-            "구독자수", "좋아요/구독자수", "영상링크", "채널링크", "스크립트 편집"
+            "구독자수", "좋아요/구독자수", "영상구분", "영상링크", "채널링크", "스크립트 편집"
         ])
         
         # 헤더 설정
@@ -2026,12 +2026,13 @@ class YouTubeHotFinder(QMainWindow):
         # 나머지 컬럼들 고정 크기
         header.resizeSection(2, 120)  # 업로드
         header.resizeSection(3, 100)  # 조회수
-        header.resizeSection(4, 80)   # 시간당
+        header.resizeSection(4, 80)   # 시간당조회수
         header.resizeSection(5, 100)  # 구독자수
         header.resizeSection(6, 120)  # 좋아요/구독자수
-        header.resizeSection(7, 80)   # 영상링크
-        header.resizeSection(8, 80)   # 채널링크
-        header.resizeSection(9, 100)  # 스크립트 편집
+        header.resizeSection(7, 60)   # 영상구분
+        header.resizeSection(8, 80)   # 영상링크
+        header.resizeSection(9, 80)   # 채널링크
+        header.resizeSection(10, 100) # 스크립트 편집
         
         # 수평 스크롤바 활성화
         self.results_table.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
@@ -2226,6 +2227,24 @@ class YouTubeHotFinder(QMainWindow):
                 ratio_text = "N/A"
             self.results_table.setItem(row, 6, QTableWidgetItem(ratio_text))
             
+            # 영상구분 - 롱폼/쇼츠 구분
+            duration_seconds = result.get('duration_seconds', 0)
+            if duration_seconds > 0 and duration_seconds <= 60:
+                video_type = "쇼츠"
+                video_type_color = QColor(255, 100, 100)  # 빨간색
+            else:
+                video_type = "롱폼"
+                video_type_color = QColor(100, 150, 255)  # 파란색
+
+            video_type_item = QTableWidgetItem(video_type)
+            video_type_item.setForeground(video_type_color)
+            video_type_item.setTextAlignment(Qt.AlignCenter)
+            if duration_seconds > 0:
+                minutes = duration_seconds // 60
+                seconds = duration_seconds % 60
+                video_type_item.setToolTip(f"영상 길이: {minutes:02d}:{seconds:02d}")
+            self.results_table.setItem(row, 7, video_type_item)
+
             # 영상링크 - 클릭 가능하도록 설정
             video_url = result.get('video_url', '')
             if video_url:
@@ -2235,8 +2254,8 @@ class YouTubeHotFinder(QMainWindow):
                 video_link_item.setToolTip(video_url)
             else:
                 video_link_item = QTableWidgetItem("N/A")
-            self.results_table.setItem(row, 7, video_link_item)
-            
+            self.results_table.setItem(row, 8, video_link_item)
+
             # 채널링크 - 클릭 가능하도록 설정
             channel_url = result.get('channel_url', '')
             if channel_url:
@@ -2246,14 +2265,14 @@ class YouTubeHotFinder(QMainWindow):
                 channel_link_item.setToolTip(channel_url)
             else:
                 channel_link_item = QTableWidgetItem("N/A")
-            self.results_table.setItem(row, 8, channel_link_item)
+            self.results_table.setItem(row, 9, channel_link_item)
 
             # 스크립트 편집 버튼
             script_edit_item = QTableWidgetItem("📝 편집")
             script_edit_item.setData(Qt.UserRole, result.get('video_url', ''))
             script_edit_item.setForeground(QColor(0, 150, 0))
             script_edit_item.setToolTip("스크립트 편집하기")
-            self.results_table.setItem(row, 9, script_edit_item)
+            self.results_table.setItem(row, 10, script_edit_item)
         
         # 컬럼 크기가 저장되어 있지 않은 경우에만 자동 크기 조정
         if not hasattr(self, 'column_widths'):
@@ -2270,13 +2289,13 @@ class YouTubeHotFinder(QMainWindow):
         if not self.results:
             QMessageBox.warning(self, "경고", "내보낼 데이터가 없습니다.")
             return
-        
+
         file_path, _ = QFileDialog.getSaveFileName(
-            self, "Excel 파일로 저장", 
+            self, "Excel 파일로 저장",
             f"youtube_analysis_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
             "Excel Files (*.xlsx)"
         )
-        
+
         if file_path:
             try:
                 # 검색결과와 동일한 형태로 데이터 구성
@@ -2289,15 +2308,20 @@ class YouTubeHotFinder(QMainWindow):
                         ratio_text = f"{like_subscriber_ratio:.2f}%"
                     else:
                         ratio_text = "N/A"
-                    
+
+                    # 영상구분 결정
+                    duration_seconds = result.get('duration_seconds', 0)
+                    video_type = "쇼츠" if duration_seconds > 0 and duration_seconds <= 60 else "롱폼"
+
                     export_data.append({
                         '채널명': result.get('channel_name', 'N/A'),
                         '제목': result.get('title', 'N/A'),
                         '업로드': result.get('upload_date', 'N/A'),
                         '조회수': f"{result.get('view_count', 0):,}",
-                        '시간당': f"{result.get('hourly_views', 0):,.1f}",
+                        '시간당조회수': f"{result.get('hourly_views', 0):,.1f}",
                         '구독자수': f"{subscriber_count:,}",
                         '좋아요/구독자수': ratio_text,
+                        '영상구분': video_type,
                         '영상링크': result.get('video_url', ''),
                         '채널링크': result.get('channel_url', '')
                     })
@@ -2331,15 +2355,20 @@ class YouTubeHotFinder(QMainWindow):
                         ratio_text = f"{like_subscriber_ratio:.2f}%"
                     else:
                         ratio_text = "N/A"
-                    
+
+                    # 영상구분 결정
+                    duration_seconds = result.get('duration_seconds', 0)
+                    video_type = "쇼츠" if duration_seconds > 0 and duration_seconds <= 60 else "롱폼"
+
                     export_data.append({
                         '채널명': result.get('channel_name', 'N/A'),
                         '제목': result.get('title', 'N/A'),
                         '업로드': result.get('upload_date', 'N/A'),
                         '조회수': f"{result.get('view_count', 0):,}",
-                        '시간당': f"{result.get('hourly_views', 0):,.1f}",
+                        '시간당조회수': f"{result.get('hourly_views', 0):,.1f}",
                         '구독자수': f"{subscriber_count:,}",
                         '좋아요/구독자수': ratio_text,
+                        '영상구분': video_type,
                         '영상링크': result.get('video_url', ''),
                         '채널링크': result.get('channel_url', '')
                     })
@@ -2449,21 +2478,21 @@ class YouTubeHotFinder(QMainWindow):
     
     def on_table_cell_clicked(self, row: int, column: int):
         """테이블 셀 클릭 이벤트 처리"""
-        if column == 7:  # 영상링크 컬럼
+        if column == 8:  # 영상링크 컬럼
             item = self.results_table.item(row, column)
             if item:
                 url = item.data(Qt.UserRole)  # UserRole에서 실제 URL 가져오기
                 if url and url.startswith('http'):
                     QDesktopServices.openUrl(QUrl(url))
                     self.add_status_message(f"영상을 브라우저에서 열었습니다")
-        elif column == 8:  # 채널링크 컬럼
+        elif column == 9:  # 채널링크 컬럼
             item = self.results_table.item(row, column)
             if item:
                 url = item.data(Qt.UserRole)  # UserRole에서 실제 URL 가져오기
                 if url and url.startswith('http'):
                     QDesktopServices.openUrl(QUrl(url))
                     self.add_status_message(f"채널을 브라우저에서 열었습니다")
-        elif column == 9:  # 스크립트 편집 컬럼
+        elif column == 10:  # 스크립트 편집 컬럼
             item = self.results_table.item(row, column)
             if item:
                 video_url = item.data(Qt.UserRole)
@@ -2548,11 +2577,11 @@ class YouTubeHotFinder(QMainWindow):
     
     def on_table_cell_entered(self, row: int, column: int):
         """마우스가 셀 위로 올라갔을 때 커서 변경 및 썸네일 표시"""
-        if column in [7, 8, 9]:  # 링크 컬럼들 + 스크립트 편집 컬럼
+        if column in [8, 9, 10]:  # 링크 컬럼들 + 스크립트 편집 컬럼
             self.results_table.setCursor(QCursor(Qt.PointingHandCursor))
-            
-            # 영상링크 컬럼(7)에서 썸네일 표시
-            if column == 7 and row < len(self.results):
+
+            # 영상링크 컬럼(8)에서 썸네일 표시
+            if column == 8 and row < len(self.results):
                 thumbnail_url = self.results[row].get('thumbnail_url', '')
                 if thumbnail_url:
                     cursor_pos = QCursor.pos()
