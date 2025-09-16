@@ -1010,6 +1010,193 @@ class APIKeyDialog(QDialog):
         except Exception as e:
             QMessageBox.critical(self, "오류", f"API 키 저장 중 오류가 발생했습니다:\n{str(e)}")
 
+class ScriptInstructionsDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.init_ui()
+
+    def init_ui(self):
+        self.setWindowTitle('스크립트 지침설정')
+        self.setGeometry(200, 200, 600, 500)
+
+        layout = QVBoxLayout(self)
+
+        # 제목
+        title_label = QLabel("스크립트 지침설정")
+        title_label.setStyleSheet("QLabel { font-weight: bold; font-size: 16px; margin-bottom: 10px; }")
+        layout.addWidget(title_label)
+
+        # 쇼츠 지침 그룹
+        shorts_group = QGroupBox("쇼츠 지침")
+        shorts_layout = QVBoxLayout(shorts_group)
+
+        self.shorts_text = QTextEdit()
+        self.shorts_text.setPlaceholderText("쇼츠 콘텐츠에 대한 지침을 입력하세요...")
+        self.shorts_text.setMaximumHeight(150)
+        shorts_layout.addWidget(self.shorts_text)
+        layout.addWidget(shorts_group)
+
+        # 롱폼 지침 그룹
+        longform_group = QGroupBox("롱폼 지침")
+        longform_layout = QVBoxLayout(longform_group)
+
+        self.longform_text = QTextEdit()
+        self.longform_text.setPlaceholderText("롱폼 콘텐츠에 대한 지침을 입력하세요...")
+        self.longform_text.setMaximumHeight(150)
+        longform_layout.addWidget(self.longform_text)
+        layout.addWidget(longform_group)
+
+        # 버튼 레이아웃
+        button_layout = QHBoxLayout()
+
+        self.save_btn = QPushButton("저장")
+        self.save_btn.clicked.connect(self.save_instructions)
+        button_layout.addWidget(self.save_btn)
+
+        self.cancel_btn = QPushButton("취소")
+        self.cancel_btn.clicked.connect(self.reject)
+        button_layout.addWidget(self.cancel_btn)
+
+        layout.addLayout(button_layout)
+
+        # 기존 지침 불러오기
+        self.load_existing_instructions()
+
+    def load_existing_instructions(self):
+        """기존에 저장된 지침 불러오기"""
+        try:
+            import json
+            import os
+
+            config_file = "script_instructions.json"
+            if os.path.exists(config_file):
+                with open(config_file, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                    self.shorts_text.setPlainText(data.get('shorts', ''))
+                    self.longform_text.setPlainText(data.get('longform', ''))
+            else:
+                # 기본 지침 설정
+                self.set_default_instructions()
+        except Exception as e:
+            self.set_default_instructions()  # 오류 시에도 기본 지침 설정
+
+    def set_default_instructions(self):
+        """기본 지침 설정"""
+        default_shorts = """📌 유튜브 쇼츠 대본 제작 지침서
+1. 글 입력 → 핵심 추출
+원문을 읽고 핵심 사건·감정·메시지를 1~2줄로 요약
+독자가 가장 놀랄만한 반전 포인트를 찾아 후킹으로 활용
+키워드(SEO용)를 3~5개 뽑아 제목/자막/해시태그에 반영
+
+2. 6단계 스크립트 구조
+1️⃣ 인트로 후킹 (0~3초)
+강렬한 질문, 충격적인 사실, 숫자, 비교 사용
+예: "상상해 보셨나요? 100억을 숨긴 엄마의 진짜 이유!"
+2️⃣ 도입 궁금증 (3~8초)
+왜 이런 일이 벌어졌는지 의문을 제기
+예: "아들 셋 앞에서 왜 거지 행세를 했을까요?"
+3️⃣ 핵심 상황 요약 (8~25초)
+원문 내용을 짧고 명확하게 설명 (중복·군더더기 제거)
+사건 전개를 긴장감 있게 전달
+4️⃣ 감정/드라마 강조 (25~40초)
+등장인물의 감정(분노, 눈물, 충격)을 짧은 대사로 삽입
+시청자의 공감 유도 ("여러분이라면 어떻게 했을까요?")
+5️⃣ 반전/결말 (40~55초)
+원문 마지막 메시지나 교훈을 강렬한 클라이맥스로 전달
+예: "결국 엄마의 복수는… 상상도 못 한 방식이었습니다."
+6️⃣ 콜투액션 (55~60초)
+짧고 자연스럽게 CTA 삽입
+예: "믿기지 않으시죠? 더 놀라운 이야기는 계속 이어집니다. 좋아요와 구독!"
+
+3. SEO & 유지 전략
+SEO 최적화: 제목·인트로에 핵심 키워드(사건/인물/숫자) 삽입
+이탈 방지: "과연…" "그런데 문제는…" 같은 미완성 문장 사용
+자막 전략: 중요한 단어는 1~2개 키워드만 굵게, 짧고 빠른 텍스트 컷
+스토리텔링: 시청자가 "끝까지 들어야" 궁금증이 풀리도록 구성
+
+4. 최종 체크리스트
+60초 이내인가?
+인트로 3초 안에 시선을 잡았는가?
+반전/클라이맥스가 있는가?
+SEO 키워드가 제목과 대본에 반영되었는가?
+시청자가 끝까지 볼 이유가 있는가?"""
+
+        default_longform = """🎬 유튜브 롱폼 대본 제작 지침서
+1. 글 입력 → 분석 & 구조 설계
+원문을 3~5개의 핵심 메시지로 나눔
+각 메시지를 **스토리 블록(에피소드 단위)**으로 재배치
+SEO 키워드를 제목 / 챕터 타임라인 / 썸네일에 반영
+
+2. 7단계 스크립트 구조 (10~15분 기준)
+1️⃣ 인트로 후킹 (0~30초)
+강렬한 질문/충격적 팩트 제시
+영상 전체를 관통하는 주제 + 궁금증 선포
+예: "왜 어떤 사람들은 평생 돈을 벌고도 가난하게 살까요?"
+2️⃣ 프롤로그 (30초~2분)
+배경 설명, 맥락 정리
+짧은 개인 경험·사례로 공감대 형성
+3️⃣ 본론 파트 1 (2~5분)
+핵심 메시지 첫 번째 제시
+구체적 사례, 데이터, 비교자료 활용
+소주제 끝마다 미묘한 질문 던져 다음 파트로 연결
+4️⃣ 본론 파트 2 (5~8분)
+두 번째 핵심 메시지
+긴장감 있는 사례(성공/실패 대비)로 시청 집중 유지
+"그런데 더 충격적인 건…" 같은 전환 문구 사용
+5️⃣ 본론 파트 3 (8~11분)
+세 번째 핵심 메시지 또는 클라이맥스
+드라마틱한 전개(반전, 결론의 힌트) 삽입
+시청자가 끝까지 보고 싶게 만드는 갈등 구조 유지
+6️⃣ 결론 & 교훈 (11~13분)
+요약 정리
+원문 주제를 시청자의 삶에 연결
+"결국 이 이야기가 우리에게 던지는 메시지는…"
+7️⃣ 콜투액션 (13~15분)
+"더 많은 이야기를 원하신다면…"
+자연스러운 CTA (구독, 좋아요, 다음 영상 예고)
+
+3. SEO & 시청 유지 전략
+SEO 최적화:
+제목: 키워드 + 감정 자극 문구 (예: "시니어도 유튜브로 연금 만드는 법")
+설명란: 키워드 중심 문장 + 타임라인
+태그: 주제 관련 키워드 다양하게 삽입
+이탈 방지:
+파트 끝마다 "그런데 진짜 문제는…" 같은 미완성 문장
+3~4분마다 새로운 긴장감 요소 배치
+스토리텔링 강화:
+인물 사례, 감정 묘사, 질문 던지기
+영상 길이 대비 3~5회 감정 기복 넣기
+
+4. 제작 시 체크리스트
+첫 30초 후킹으로 클릭 유지 성공했는가?
+3분 단위로 흐름 전환이 있는가?
+사례, 데이터, 감정 요소가 균형 있게 들어갔는가?
+결론이 명확히 삶과 연결되었는가?
+CTA가 자연스럽고 다음 영상으로 이어지는가?"""
+
+        self.shorts_text.setPlainText(default_shorts)
+        self.longform_text.setPlainText(default_longform)
+
+    def save_instructions(self):
+        """지침 저장하기"""
+        try:
+            import json
+
+            data = {
+                'shorts': self.shorts_text.toPlainText(),
+                'longform': self.longform_text.toPlainText()
+            }
+
+            config_file = "script_instructions.json"
+            with open(config_file, 'w', encoding='utf-8') as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+
+            QMessageBox.information(self, "저장 완료", "스크립트 지침이 성공적으로 저장되었습니다.")
+            self.accept()
+
+        except Exception as e:
+            QMessageBox.critical(self, "오류", f"지침 저장 중 오류가 발생했습니다:\n{str(e)}")
+
 class ScriptEditorDialog(QDialog):
     def __init__(self, video_url: str, video_title: str = "", video_type: str = "롱폼", parent=None):
         super().__init__(parent)
@@ -1034,6 +1221,21 @@ class ScriptEditorDialog(QDialog):
                 return ""
         except:
             return ""
+
+    def load_script_instructions(self):
+        """저장된 스크립트 지침 불러오기"""
+        try:
+            import json
+            import os
+
+            config_file = "script_instructions.json"
+            if os.path.exists(config_file):
+                with open(config_file, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                    return data.get('shorts', ''), data.get('longform', '')
+            return "", ""
+        except Exception as e:
+            return "", ""
 
     def init_ui(self):
         self.setWindowTitle(f'스크립트 편집 - {self.video_title[:50]}...')
@@ -1476,8 +1678,11 @@ class ScriptEditorDialog(QDialog):
             if not api_key or api_key.strip() == "":
                 return f"[쇼츠 대본 기능 테스트]\n\n원본 내용:\n{content[:200]}...\n\n※ 실제 Gemini API 연동을 위해서는 유효한 API 키가 필요합니다.\nGoogle AI Studio에서 무료 API 키를 발급받으세요."
 
+            # 저장된 쇼츠 지침 불러오기
+            shorts_instructions, longform_instructions = self.load_script_instructions()
+
             # 간단하고 직접적인 쇼츠 대본 생성 프롬프트
-            prompt = f"""
+            base_prompt = f"""
 번역된 결과를 쇼츠용 대본으로 만들어줘. 효과음 이런거 빼고 대사만 만들어줘.
 
 다음 내용:
@@ -1489,6 +1694,11 @@ class ScriptEditorDialog(QDialog):
 - 흥미롭고 매력적인 내용으로 구성
 - 시청자의 관심을 끌 수 있도록 작성
 """
+
+            if shorts_instructions.strip():
+                prompt = f"{base_prompt}\n추가 지침:\n{shorts_instructions}"
+            else:
+                prompt = base_prompt
 
             # 무료 모델들을 순서대로 시도
             models_to_try = [
@@ -1641,8 +1851,16 @@ class ScriptEditorDialog(QDialog):
             if not api_key or api_key.strip() == "":
                 return f"[롱폼 대본 기능 테스트]\n\n원본 내용:\n{content[:200]}...\n\n※ 실제 Gemini API 연동을 위해서는 유효한 API 키가 필요합니다.\nGoogle AI Studio에서 무료 API 키를 발급받으세요."
 
+            # 저장된 롱폼 지침 불러오기
+            shorts_instructions, longform_instructions = self.load_script_instructions()
+
             # 롱폼 대본 생성을 위한 프롬프트
-            prompt = "스크립트 내용을 참고해서 다른 구성으로 유튜브용 롱폼 대본을 만들어줘 효과음 이런거 다빼고 순수하게 대사만 만들어줘"
+            base_prompt = "스크립트 내용을 참고해서 다른 구성으로 유튜브용 롱폼 대본을 만들어줘 효과음 이런거 다빼고 순수하게 대사만 만들어줘"
+
+            if longform_instructions.strip():
+                prompt = f"{base_prompt}\n\n추가 지침:\n{longform_instructions}"
+            else:
+                prompt = base_prompt
 
             # 무료 모델들을 순서대로 시도
             models_to_try = [
@@ -2588,6 +2806,10 @@ class YouTubeHotFinder(QMainWindow):
         self.subscriptions_btn = QPushButton("구독 채널 선택")
         self.subscriptions_btn.clicked.connect(self.show_subscriptions)
         button_layout.addWidget(self.subscriptions_btn)
+
+        self.script_instructions_btn = QPushButton("스크립트 지침설정")
+        self.script_instructions_btn.clicked.connect(self.show_script_instructions)
+        button_layout.addWidget(self.script_instructions_btn)
         
         layout.addLayout(button_layout)
         
@@ -3328,7 +3550,15 @@ class YouTubeHotFinder(QMainWindow):
         except Exception as e:
             QMessageBox.critical(self, "오류", f"구독 채널 설정 중 오류가 발생했습니다:\n{str(e)}")
             self.add_status_message(f"구독 채널 설정 오류: {str(e)}")
-    
+
+    def show_script_instructions(self):
+        """스크립트 지침설정 다이얼로그 열기"""
+        try:
+            dialog = ScriptInstructionsDialog(self)
+            dialog.exec()
+        except Exception as e:
+            QMessageBox.critical(self, "오류", f"스크립트 지침설정 중 오류가 발생했습니다:\n{str(e)}")
+
     def add_status_message(self, message: str):
         timestamp = datetime.now().strftime('%H:%M:%S')
         self.status_text.append(f"[{timestamp}] {message}")

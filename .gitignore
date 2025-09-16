@@ -1,7 +1,8 @@
 # 빌드 파일들
 build/
-dist/*.exe
-dist/*.pkg
+dist/
+*.exe
+*.pkg
 
 # Python 캐시
 __pycache__/
