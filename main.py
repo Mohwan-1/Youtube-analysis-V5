@@ -2604,13 +2604,16 @@ class YouTubeHotFinder(QMainWindow):
     def init_ui(self):
         self.setWindowTitle('시돈띵의 YouTube Hot Finder')
         self.setGeometry(100, 100, 1400, 800)
-        
+
         # 파비콘 설정 (PyInstaller 환경 고려)
         icon_path = 'android-icon-48x48.png'
         if hasattr(sys, '_MEIPASS'):
             icon_path = os.path.join(sys._MEIPASS, 'android-icon-48x48.png')
         if os.path.exists(icon_path):
             self.setWindowIcon(QIcon(icon_path))
+
+        # 메뉴바 설정
+        self.create_menu_bar()
         
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
@@ -3563,15 +3566,101 @@ class YouTubeHotFinder(QMainWindow):
         timestamp = datetime.now().strftime('%H:%M:%S')
         self.status_text.append(f"[{timestamp}] {message}")
 
+    def create_menu_bar(self):
+        """메뉴바 생성"""
+        menubar = self.menuBar()
+
+        # 계정 메뉴
+        account_menu = menubar.addMenu('계정')
+
+        # 로그아웃 메뉴
+        logout_action = account_menu.addAction('로그아웃')
+        logout_action.triggered.connect(self.logout)
+
+        # 관리자 메뉴 (숨겨진 단축키로 접근)
+        admin_action = account_menu.addAction('관리자 패널')
+        admin_action.setShortcut('Ctrl+Shift+A')
+        admin_action.triggered.connect(self.open_admin_panel)
+
+    def logout(self):
+        """로그아웃"""
+        reply = QMessageBox.question(
+            self,
+            "로그아웃",
+            "정말 로그아웃하시겠습니까?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No
+        )
+
+        if reply == QMessageBox.Yes:
+            from supabase_config import AuthManager
+            auth_manager = AuthManager()
+            if auth_manager.logout():
+                QMessageBox.information(self, "로그아웃", "로그아웃되었습니다.")
+                self.close()
+                # 프로그램 재시작을 위해 새로운 인스턴스 실행
+                QApplication.quit()
+            else:
+                QMessageBox.warning(self, "오류", "로그아웃 중 오류가 발생했습니다.")
+
+    def open_admin_panel(self):
+        """관리자 패널 열기"""
+        from admin_panel import AdminLoginDialog, AdminPanel
+
+        # 관리자 패스워드 확인
+        admin_login = AdminLoginDialog(self)
+        if admin_login.exec() == QDialog.Accepted:
+            # 관리자 패널 열기
+            admin_panel = AdminPanel(self)
+            admin_panel.exec()
+
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("시돈띵의 YouTube Hot Finder")
     app.setOrganizationName("시돈띵")
-    
-    window = YouTubeHotFinder()
-    window.show()
-    
-    sys.exit(app.exec())
+
+    # 인증 체크
+    from auth_dialog import AuthDialog
+    from supabase_config import AuthManager
+
+    auth_manager = AuthManager()
+
+    # 초기 관리자 계정 생성 시도
+    admin_result = auth_manager.create_admin_account()
+    if not admin_result["success"]:
+        print(f"관리자 계정 생성 실패: {admin_result['error']}")
+
+    current_user = auth_manager.get_current_user()
+
+    # 인증 체크 - 항상 로그인 다이얼로그 표시
+    auth_dialog = AuthDialog()
+
+    # 로그인 성공 시 실행될 윈도우를 미리 준비
+    window = None
+
+    def on_login_success(user_data):
+        # 로그인 성공 후 메인 윈도우 표시
+        nonlocal window
+        window = YouTubeHotFinder()
+        window.current_user = user_data
+        window.show()
+
+    auth_dialog.login_success.connect(on_login_success)
+
+    # 로그인 다이얼로그 실행
+    dialog_result = auth_dialog.exec()
+
+    if dialog_result == QDialog.Accepted:
+        # 로그인 성공한 경우 메인 루프 실행
+        if window is not None:
+            sys.exit(app.exec())
+        else:
+            # 윈도우가 생성되지 않았으면 프로그램 종료
+            sys.exit(0)
+    else:
+        # 로그인 다이얼로그가 취소된 경우 프로그램 종료
+        sys.exit(0)
+
 
 if __name__ == "__main__":
     main()
