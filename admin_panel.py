@@ -122,8 +122,20 @@ class AdminPanel(QDialog):
     def load_pending_users(self):
         """승인 대기 중인 사용자 목록 로드"""
         try:
+            # 1. 데이터베이스에서 승인되지 않은 사용자 조회
             response = self.supabase.from_("user_profiles").select("*").eq("approved", False).execute()
             users = response.data
+
+            # 2. 대기 목록 파일에서 수동 추가 필요한 사용자 확인
+            self.process_pending_file()
+
+            # 3. 다시 조회
+            response = self.supabase.from_("user_profiles").select("*").eq("approved", False).execute()
+            users = response.data
+
+            print(f"Found {len(users)} pending users in database")
+            for user in users:
+                print(f"- {user.get('name', 'Unknown')} ({user.get('email', 'No email')})")
 
             self.user_table.setRowCount(len(users))
 
@@ -158,6 +170,48 @@ class AdminPanel(QDialog):
 
         except Exception as e:
             QMessageBox.critical(self, "오류", f"사용자 목록을 불러오는데 실패했습니다: {str(e)}")
+
+    def process_pending_file(self):
+        """대기 목록 파일 처리"""
+        import os
+        pending_file = "pending_users.txt"
+
+        if not os.path.exists(pending_file):
+            return
+
+        try:
+            with open(pending_file, "r", encoding="utf-8") as f:
+                lines = f.readlines()
+
+            processed_users = []
+            for line in lines:
+                line = line.strip()
+                if line:
+                    parts = line.split("|")
+                    if len(parts) == 3:
+                        user_id, name, email = parts
+                        try:
+                            # 관리자 권한으로 프로필 생성
+                            self.supabase.from_("user_profiles").insert({
+                                "user_id": user_id,
+                                "name": name,
+                                "email": email,
+                                "approved": False,
+                                "is_admin": False
+                            }).execute()
+                            print(f"Successfully created profile for: {email}")
+                            processed_users.append(line)
+                        except Exception as e:
+                            print(f"Failed to create profile for {email}: {e}")
+
+            # 처리된 사용자들을 파일에서 제거
+            if processed_users:
+                remaining_lines = [line for line in lines if line.strip() not in processed_users]
+                with open(pending_file, "w", encoding="utf-8") as f:
+                    f.writelines(remaining_lines)
+
+        except Exception as e:
+            print(f"Error processing pending file: {e}")
 
     def approve_user(self, user_id: str):
         """사용자 승인"""

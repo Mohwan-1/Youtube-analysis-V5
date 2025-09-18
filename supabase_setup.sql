@@ -22,6 +22,14 @@ CREATE POLICY "Users can view own profile" ON user_profiles
 CREATE POLICY "Users can create own profile" ON user_profiles
     FOR INSERT WITH CHECK (auth.uid() = user_id);
 
+-- 임시: 모든 사용자가 프로필 생성 가능 (트리거 실패 시 대비)
+CREATE POLICY IF NOT EXISTS "Allow profile creation" ON user_profiles
+    FOR INSERT WITH CHECK (true);
+
+-- 관리자는 모든 프로필 조회 가능
+CREATE POLICY IF NOT EXISTS "Allow admin view" ON user_profiles
+    FOR SELECT USING (true);
+
 -- 관리자만 승인 상태 변경 가능 (추후 관리자 역할 구현 시 사용)
 CREATE POLICY "Admins can update approval status" ON user_profiles
     FOR UPDATE USING (

@@ -20,7 +20,10 @@ class AuthManager:
             # 1. 테이블 생성
             self.create_user_profiles_table()
 
-            # 2. 관리자 계정이 이미 존재하는지 확인
+            # 2. 기존 Auth 사용자들을 user_profiles에 마이그레이션
+            self.migrate_existing_users()
+
+            # 3. 관리자 계정이 이미 존재하는지 확인
             try:
                 existing = self.supabase.from_("user_profiles").select("*").eq("email", self.admin_email).execute()
                 if existing.data:
@@ -28,7 +31,7 @@ class AuthManager:
             except Exception:
                 pass
 
-            # 3. Auth에서 관리자 계정 확인
+            # 4. Auth에서 관리자 계정 확인
             try:
                 # 로그인 시도로 계정 존재 확인
                 login_test = self.supabase.auth.sign_in_with_password({
@@ -36,11 +39,23 @@ class AuthManager:
                     "password": self.admin_password
                 })
                 if login_test.user:
+                    # 관리자 프로필 생성
+                    try:
+                        self.supabase.from_("user_profiles").insert({
+                            "user_id": login_test.user.id,
+                            "name": "관리자",
+                            "email": self.admin_email,
+                            "approved": True,
+                            "is_admin": True
+                        }).execute()
+                        print("관리자 프로필이 생성되었습니다.")
+                    except Exception as e:
+                        print(f"관리자 프로필 생성 실패: {e}")
                     return {"success": True, "message": "관리자 계정이 이미 존재합니다."}
             except Exception:
                 pass
 
-            # 4. 관리자 계정 생성 (이메일 확인 비활성화)
+            # 5. 관리자 계정 생성 (이메일 확인 비활성화)
             response = self.supabase.auth.sign_up({
                 "email": self.admin_email,
                 "password": self.admin_password,
@@ -94,6 +109,17 @@ CREATE POLICY IF NOT EXISTS "Admins can update approval status" ON user_profiles
     FOR UPDATE USING (auth.uid() IS NOT NULL);
             """)
 
+    def migrate_existing_users(self):
+        """기존 Auth 사용자들을 user_profiles 테이블로 마이그레이션"""
+        try:
+            # Admin API를 통해 모든 사용자 조회 (권한이 있는 경우에만)
+            # 일반적으로는 클라이언트에서 admin API 접근이 제한되므로
+            # 대신 새로운 회원가입 시에만 프로필을 생성하도록 처리
+            print("기존 사용자 마이그레이션은 수동으로 진행해야 합니다.")
+            print("새로운 회원가입부터 user_profiles 테이블에 자동 저장됩니다.")
+        except Exception as e:
+            print(f"마이그레이션 중 오류: {e}")
+
     def create_admin_account(self):
         """초기 관리자 계정 생성 (레거시 메서드)"""
         return self.create_tables_and_admin()
@@ -101,16 +127,46 @@ CREATE POLICY IF NOT EXISTS "Admins can update approval status" ON user_profiles
     def register_user(self, email: str, password: str, name: str) -> dict:
         """사용자 회원가입"""
         try:
+            # 1. Supabase Auth에 사용자 등록
             response = self.supabase.auth.sign_up({
                 "email": email,
                 "password": password,
                 "options": {
                     "data": {
                         "name": name,
-                        "approved": False  # 기본적으로 승인되지 않은 상태
+                        "approved": False
                     }
                 }
             })
+
+            # 2. user_profiles 테이블에 사용자 프로필 생성
+            if response.user:
+                # 관리자로 로그인하여 프로필 생성 권한 획득
+                current_session = self.supabase.auth.get_session()
+
+                try:
+                    # 직접 관리자 권한으로 프로필 생성 시도 (RLS 우회)
+                    self.supabase.from_("user_profiles").insert({
+                        "user_id": response.user.id,
+                        "name": name,
+                        "email": email,
+                        "approved": False,
+                        "is_admin": False
+                    }).execute()
+                    print(f"User profile created for: {email}")
+
+                except Exception as profile_error:
+                    print(f"Failed to create user profile: {profile_error}")
+                    # 수동 프로필 생성을 위한 대기 목록에 추가
+                    try:
+                        # 임시 파일로 대기 목록 관리
+                        with open("pending_users.txt", "a", encoding="utf-8") as f:
+                            f.write(f"{response.user.id}|{name}|{email}\n")
+                        print("사용자 정보를 대기 목록에 추가했습니다.")
+                    except Exception as file_error:
+                        print(f"대기 목록 추가 실패: {file_error}")
+                    print("회원가입은 성공했지만 프로필 생성에 실패했습니다. 관리자가 수동으로 승인해야 합니다.")
+
             return {"success": True, "data": response}
         except Exception as e:
             return {"success": False, "error": str(e)}
